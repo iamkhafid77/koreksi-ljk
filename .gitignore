@@ -1,0 +1,11 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+
+# Local dev / Vercel
+.vercel
+.env
+.env.local
+node_modules/

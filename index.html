@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KoreksiLJK — Aplikasi Koreksi Pilihan Ganda Scan PDF</title>
+  <meta name="description" content="Aplikasi web koreksi otomatis lembar jawaban pilihan ganda (A-E) bertanda silang dalam kotak dari hasil scan PDF, maksimal 36 siswa." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="brand-logo" aria-hidden="true">
+            <svg viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <rect x="2.5" y="2.5" width="23" height="23" rx="6" stroke="currentColor" stroke-width="2.2"/>
+              <path d="M9 9L19 19M19 9L9 19" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <span class="brand-name">KoreksiLJK</span>
+            <span class="brand-sub">Koreksi Scan PDF Pilihan Ganda (A–E)</span>
+          </div>
+        </div>
+
+        <nav class="step-nav" aria-label="Navigasi utama">
+          <button type="button" class="step-tab active" data-tab="setup" id="tab-btn-setup">
+            <span class="step-num">1</span>
+            <span>Kunci &amp; Identitas</span>
+          </button>
+          <button type="button" class="step-tab" data-tab="scan" id="tab-btn-scan">
+            <span class="step-num">2</span>
+            <span>Scan &amp; Koreksi PDF</span>
+          </button>
+          <button type="button" class="step-tab" data-tab="results" id="tab-btn-results">
+            <span class="step-num">3</span>
+            <span>Hasil &amp; Rekap</span>
+            <span class="badge-count" id="nav-student-count">0/36</span>
+          </button>
+        </nav>
+
+        <div class="topbar-actions">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-backup-export" title="Ekspor Backup JSON">
+            <svg class="icon" viewBox="0 0 20 20" fill="none"><path d="M10 3v9m0 0l-3.5-3.5M10 12l3.5-3.5M4 14.5v1A1.5 1.5 0 005.5 17h9a1.5 1.5 0 001.5-1.5v-1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="hide-sm">Backup</span>
+          </button>
+          <label class="btn btn-ghost btn-sm file-trigger" title="Impor Backup JSON">
+            <svg class="icon" viewBox="0 0 20 20" fill="none"><path d="M10 12V3m0 0L6.5 6.5M10 3l3.5 3.5M4 14.5v1A1.5 1.5 0 005.5 17h9a1.5 1.5 0 001.5-1.5v-1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="hide-sm">Impor</span>
+            <input type="file" id="input-backup-import" accept=".json,application/json" hidden />
+          </label>
+        </div>
+      </div>
+    </header>
+
+    <!-- Active Exam Summary Strip -->
+    <div class="context-bar" id="context-bar">
+      <div class="context-bar-inner">
+        <div class="context-info">
+          <span class="context-pill" id="ctx-mapel">Belum ada Mapel</span>
+          <span class="context-title" id="ctx-exam-name">Buat atau pilih paket ujian terlebih dahulu</span>
+          <span class="context-meta" id="ctx-teacher">Guru: —</span>
+          <span class="context-meta" id="ctx-questions">Soal: 0</span>
+        </div>
+        <div class="context-right">
+          <div class="capacity-meter" title="Kapasitas maksimal 36 siswa per ujian">
+            <span class="capacity-label">Kuota Siswa:</span>
+            <div class="capacity-track">
+              <div class="capacity-fill" id="ctx-capacity-fill" style="width: 0%"></div>
+            </div>
+            <strong id="ctx-capacity-text">0 / 36</strong>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Main Content -->
+    <main class="main-content">
+      <!-- ================= TAB 1: SETUP & ANSWER KEY ================= -->
+      <section class="tab-panel active" id="panel-setup">
+        <div class="grid-setup">
+          <!-- Left: Saved Exams Sidebar -->
+          <aside class="card saved-exams-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Daftar Paket Ujian</h2>
+                <p class="card-desc">Pilih, edit, atau hapus ujian tersimpan</p>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-new-exam">
+                <svg class="icon" viewBox="0 0 20 20" fill="none"><path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                Baru
+              </button>
+            </div>
+            <div class="saved-exams-list" id="saved-exams-list">
+              <!-- Populated by JS -->
+            </div>
+          </aside>
+
+          <!-- Right: Exam Editor & Answer Key Form -->
+          <div class="setup-editor-col">
+            <form id="exam-form" class="card" novalidate>
+              <div class="card-header">
+                <div>
+                  <div class="title-row">
+                    <h2 class="card-title" id="exam-form-heading">Buat Paket Ujian &amp; Kunci Jawaban</h2>
+                    <span class="status-tag editing" id="exam-edit-badge" hidden>Mode Edit</span>
+                  </div>
+                  <p class="card-desc">Lengkapi identitas guru, mata pelajaran, serta kunci jawaban pilihan A sampai E.</p>
+                </div>
+                <div class="header-actions">
+                  <button type="button" class="btn btn-outline btn-sm" id="btn-cancel-edit" hidden>Batal Edit</button>
+                  <button type="submit" class="btn btn-primary" id="btn-save-exam">
+                    <svg class="icon" viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5l3.5 3.5 7.5-8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    Simpan Paket Ujian
+                  </button>
+                </div>
+              </div>
+
+              <input type="hidden" id="field-exam-id" />
+
+              <div class="form-grid">
+                <div class="form-group span-2">
+                  <label for="field-exam-title">Nama Ujian / Tes <span class="req">*</span></label>
+                  <input type="text" id="field-exam-title" placeholder="Contoh: Penilaian Tengah Semester Ganjil" required />
+                </div>
+                <div class="form-group">
+                  <label for="field-teacher">Nama Guru <span class="req">*</span></label>
+                  <input type="text" id="field-teacher" placeholder="Contoh: Budi Santoso, S.Pd." required />
+                </div>
+                <div class="form-group">
+                  <label for="field-subject">Mata Pelajaran (Mapel) <span class="req">*</span></label>
+                  <input type="text" id="field-subject" placeholder="Contoh: Matematika Wajib" required />
+                </div>
+                <div class="form-group">
+                  <label for="field-class">Kelas</label>
+                  <input type="text" id="field-class" placeholder="Contoh: XI IPA 2" />
+                </div>
+                <div class="form-group">
+                  <label for="field-date">Tanggal Ujian</label>
+                  <input type="date" id="field-date" />
+                </div>
+                <div class="form-group">
+                  <label for="field-num-questions">Jumlah Soal (1–50)</label>
+                  <div class="question-count-row">
+                    <input type="number" id="field-num-questions" min="1" max="50" value="20" required />
+                    <div class="quick-pills">
+                      <button type="button" class="pill-btn" data-qcount="10">10</button>
+                      <button type="button" class="pill-btn active" data-qcount="20">20</button>
+                      <button type="button" class="pill-btn" data-qcount="30">30</button>
+                      <button type="button" class="pill-btn" data-qcount="40">40</button>
+                      <button type="button" class="pill-btn" data-qcount="50">50</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label for="field-kkm">KKM / Nilai Tuntas (0–100)</label>
+                  <input type="number" id="field-kkm" min="0" max="100" value="75" />
+                </div>
+              </div>
+
+              <!-- Answer Key Tool -->
+              <div class="key-section">
+                <div class="key-section-head">
+                  <div>
+                    <h3 class="section-subtitle">Tool Pengisian Kunci Jawaban (Pilihan A – E)</h3>
+                    <p class="muted-sm">Klik kotak huruf A–E untuk menandai kunci dengan silang (✕), atau tempel cepat di kotak bawah.</p>
+                  </div>
+                  <div class="key-stats">
+                    <span id="key-filled-badge" class="badge-info">Terisi: 0 / 20</span>
+                    <button type="button" class="btn btn-ghost btn-xs" id="btn-key-random" title="Isi contoh acak untuk uji coba">Acak Contoh</button>
+                    <button type="button" class="btn btn-ghost btn-xs text-danger" id="btn-key-clear">Kosongkan</button>
+                  </div>
+                </div>
+
+                <!-- Quick String Paste Tool -->
+                <div class="quick-paste-bar">
+                  <input type="text" id="input-quick-key" placeholder="Ketik/tempel kunci cepat, misal: A B C D E A C B D E ... (otomatis ambil huruf A-E)" />
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-apply-quick-key">Terapkan</button>
+                </div>
+
+                <!-- Interactive A-E Grid -->
+                <div class="answer-key-grid" id="answer-key-grid">
+                  <!-- Generated dynamically -->
+                </div>
+              </div>
+            </form>
+
+            <!-- Printable LJK Template Box -->
+            <div class="card template-card">
+              <div class="template-card-inner">
+                <div>
+                  <h3 class="card-title">Template Lembar Jawaban (LJK) Siap Cetak PDF</h3>
+                  <p class="card-desc">Unduh LJK A4 dengan kotak silang (A–E) dan 4 penanda sudut otomatis (fiducial) agar pemindaian 36 lembar siswa berjalan akurat dan otomatis tanpa kalibrasi ulang.</p>
+                </div>
+                <div class="template-actions">
+                  <button type="button" class="btn btn-secondary" id="btn-download-ljk">
+                    <svg class="icon" viewBox="0 0 20 20" fill="none"><path d="M6 2.5h5.5L15 6v11.5a1 1 0 01-1 1H6a1 1 0 01-1-1v-14a1 1 0 011-1z" stroke="currentColor" stroke-width="1.6"/><path d="M11 2.5V6.5h4M8 11h4M8 14h2.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                    Unduh Template LJK (PDF)
+                  </button>
+                  <button type="button" class="btn btn-primary" id="btn-goto-scan">
+                    Lanjut Scan PDF
+                    <svg class="icon" viewBox="0 0 20 20" fill="none"><path d="M4 10h12m0 0l-4-4m4 4l-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= TAB 2: SCAN & OMR PROCESSOR ================= -->
+      <section class="tab-panel" id="panel-scan">
+        <div class="scan-layout">
+          <!-- Controls & Upload Card -->
+          <div class="card scan-controls-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Unggah Hasil Scan PDF LJK</h2>
+                <p class="card-desc">Dukung 1 file PDF banyak halaman atau beberapa PDF terpisah. Batas maksimal <strong>36 siswa</strong> per paket ujian.</p>
+              </div>
+            </div>
+
+            <!-- Upload Dropzone -->
+            <div class="dropzone" id="pdf-dropzone" tabindex="0" role="button" aria-label="Unggah file PDF hasil scan">
+              <input type="file" id="input-pdf-files" accept=".pdf,application/pdf" multiple hidden />
+              <div class="dropzone-icon">
+                <svg viewBox="0 0 40 40" fill="none">
+                  <rect x="6" y="4" width="28" height="32" rx="4" stroke="currentColor" stroke-width="2"/>
+                  <path d="M14 21l6-6 6 6M20 15v13" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </div>
+              <p class="dropzone-title">Klik atau seret file PDF scan jawaban ke sini</p>
+              <p class="dropzone-sub">Format PDF hasil scan LJK bertanda silang (✕) dalam kotak • Maksimal 36 halaman/siswa</p>
+              <div class="dropzone-actions">
+                <span class="btn btn-primary btn-sm">Pilih File PDF</span>
+                <button type="button" class="btn btn-outline btn-sm" id="btn-generate-demo-pdf" title="Buat dan uji langsung file PDF scan simulasi dengan tanda silang X dalam kotak">
+                  Coba PDF Scan Simulasi (5 Siswa)
+                </button>
+              </div>
+            </div>
+
+            <!-- OMR Detection Settings -->
+            <div class="omr-settings-box">
+              <div class="settings-grid">
+                <div class="form-group">
+                  <label for="select-scan-mode">Mode Pembacaan Kotak Silang (✕)</label>
+                  <select id="select-scan-mode">
+                    <option value="auto">Otomatis — Template LJK KoreksiLJK (Auto-Fiducial)</option>
+                    <option value="manual">Kalibrasi Manual — Untuk Format LJK Sendiri</option>
+                  </select>
+                </div>
+
+                <div class="form-group">
+                  <label for="range-sensitivity">
+                    Sensitivitas Tanda Silang (✕): <strong id="label-sensitivity">Normal (0.09)</strong>
+                  </label>
+                  <input type="range" id="range-sensitivity" min="0.04" max="0.20" step="0.005" value="0.09" />
+                  <div class="range-hints">
+                    <span>Tinta Tipis / Pensil</span>
+                    <span>Normal</span>
+                    <span>Tinta Tebal / Spidol</span>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="select-append-mode">Saat Mengunggah PDF Baru</label>
+                  <select id="select-append-mode">
+                    <option value="append">Tambahkan ke daftar siswa (maks. 36)</option>
+                    <option value="replace">Ganti seluruh hasil scan sebelumnya</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- Manual Calibration Controls (shown when manual mode selected) -->
+              <div class="manual-cal-box" id="manual-cal-box" hidden>
+                <div class="manual-cal-head">
+                  <div>
+                    <h4>Kalibrasi Grid Kotak LJK Custom</h4>
+                    <p class="muted-sm">Atur posisi area kotak jawaban A–E langsung pada pratinjau halaman 1 di sebelah kanan, lalu klik "Koreksi Ulang Semua Halaman".</p>
+                  </div>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-reset-cal">Reset Posisi</button>
+                </div>
+                <div class="cal-controls-grid">
+                  <div class="form-group">
+                    <label for="cal-cols">Jumlah Kolom Soal</label>
+                    <select id="cal-cols">
+                      <option value="1">1 Kolom</option>
+                      <option value="2" selected>2 Kolom</option>
+                      <option value="3">3 Kolom</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="cal-top">Batas Atas (%)</label>
+                    <input type="number" id="cal-top" min="5" max="90" step="0.5" value="28" />
+                  </div>
+                  <div class="form-group">
+                    <label for="cal-bottom">Batas Bawah (%)</label>
+                    <input type="number" id="cal-bottom" min="15" max="98" step="0.5" value="88" />
+                  </div>
+                  <div class="form-group">
+                    <label for="cal-left">Batas Kiri (%)</label>
+                    <input type="number" id="cal-left" min="2" max="80" step="0.5" value="12" />
+                  </div>
+                  <div class="form-group">
+                    <label for="cal-right">Batas Kanan (%)</label>
+                    <input type="number" id="cal-right" min="20" max="98" step="0.5" value="92" />
+                  </div>
+                  <div class="form-group">
+                    <label for="cal-col-gap">Jarak Antar Kolom (%)</label>
+                    <input type="number" id="cal-col-gap" min="0" max="30" step="0.5" value="10" />
+                  </div>
+                  <div class="form-group">
+                    <label for="cal-box-scale">Ukuran Kotak (%)</label>
+                    <input type="number" id="cal-box-scale" min="35" max="95" step="5" value="72" />
+                  </div>
+                </div>
+                <div class="cal-tip">
+                  <strong>Tips:</strong> Anda juga bisa <strong>menyeret sudut kotak biru</strong> pada gambar LJK di kanan untuk mencocokkan posisi kotak A–E secara visual.
+                </div>
+              </div>
+            </div>
+
+            <!-- Progress Bar -->
+            <div class="scan-progress" id="scan-progress" hidden>
+              <div class="progress-head">
+                <span id="scan-progress-text">Memproses halaman PDF...</span>
+                <strong id="scan-progress-pct">0%</strong>
+              </div>
+              <div class="progress-track">
+                <div class="progress-bar" id="scan-progress-bar" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <!-- Action Bar after pages loaded -->
+            <div class="scan-footer-actions" id="scan-footer-actions" hidden>
+              <div class="scan-summary-pill" id="scan-loaded-info">0 halaman dimuat</div>
+              <div class="btn-group">
+                <button type="button" class="btn btn-outline btn-sm" id="btn-rescan-all">
+                  <svg class="icon" viewBox="0 0 20 20" fill="none"><path d="M16 10a6 6 0 11-1.76-4.24M16 4v4h-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  Koreksi Ulang Semua
+                </button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-goto-results">
+                  Lihat Rekap Nilai
+                  <svg class="icon" viewBox="0 0 20 20" fill="none"><path d="M4 10h12m0 0l-4-4m4 4l-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Live Visual Verification Preview Card -->
+          <div class="card preview-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Pratinjau Deteksi Silang (✕)</h2>
+                <p class="card-desc">Kotak hijau = benar, merah = salah, kuning = ragu/ganda, biru = area kalibrasi.</p>
+              </div>
+              <div class="preview-pager" id="preview-pager" hidden>
+                <button type="button" class="btn btn-ghost btn-xs" id="btn-prev-page" title="Halaman sebelumnya">‹</button>
+                <span id="preview-page-label">1 / 1</span>
+                <button type="button" class="btn btn-ghost btn-xs" id="btn-next-page" title="Halaman berikutnya">›</button>
+              </div>
+            </div>
+
+            <div class="preview-stage" id="preview-stage">
+              <div class="preview-empty" id="preview-empty">
+                <svg viewBox="0 0 48 48" fill="none">
+                  <rect x="8" y="6" width="32" height="36" rx="4" stroke="currentColor" stroke-width="2" stroke-dasharray="4 4"/>
+                  <rect x="14" y="16" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.8"/>
+                  <path d="M15.8 17.8l4.4 4.4M20.2 17.8l-4.4 4.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                  <line x1="26" y1="20" x2="34" y2="20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                  <rect x="14" y="28" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.8"/>
+                  <line x1="26" y1="32" x2="34" y2="32" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+                <p>Belum ada halaman PDF yang dipindai.</p>
+                <span>Unggah PDF hasil scan atau klik <strong>Coba PDF Scan Simulasi</strong> untuk melihat deteksi tanda silang secara langsung.</span>
+              </div>
+              <div class="canvas-wrapper" id="preview-canvas-wrap" hidden>
+                <canvas id="preview-canvas"></canvas>
+              </div>
+            </div>
+
+            <div class="preview-legend" id="preview-legend" hidden>
+              <span class="legend-item"><i class="dot dot-correct"></i> Benar</span>
+              <span class="legend-item"><i class="dot dot-wrong"></i> Salah</span>
+              <span class="legend-item"><i class="dot dot-doubt"></i> Ganda / Perlu Cek</span>
+              <span class="legend-item"><i class="dot dot-key"></i> Kunci Seharusnya</span>
+              <span class="legend-fiducial" id="preview-fiducial-status"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= TAB 3: RESULTS & STUDENT CRUD ================= -->
+      <section class="tab-panel" id="panel-results">
+        <!-- KPI Summary Strip -->
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Jumlah Siswa</span>
+            <strong class="kpi-value" id="kpi-count">0 / 36</strong>
+            <span class="kpi-sub" id="kpi-need-review">0 perlu tinjauan</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Rata-Rata Nilai</span>
+            <strong class="kpi-value" id="kpi-avg">0.0</strong>
+            <span class="kpi-sub" id="kpi-kkm-label">KKM: 75</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Nilai Tertinggi / Terendah</span>
+            <strong class="kpi-value" id="kpi-minmax">—</strong>
+            <span class="kpi-sub">Skala 0 – 100</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Ketuntasan Kelas</span>
+            <strong class="kpi-value" id="kpi-pass-rate">0%</strong>
+            <span class="kpi-sub" id="kpi-pass-counts">0 tuntas • 0 remedial</span>
+          </div>
+        </div>
+
+        <!-- Students Table Card -->
+        <div class="card">
+          <div class="card-header results-header">
+            <div>
+              <h2 class="card-title">Daftar Hasil Koreksi Siswa (Maks. 36 Siswa)</h2>
+              <p class="card-desc" id="results-meta-subtitle">Klik Edit untuk memeriksa lembar scan, mengubah nama siswa, atau memperbaiki jawaban secara manual.</p>
+            </div>
+            <div class="results-toolbar">
+              <button type="button" class="btn btn-outline btn-sm" id="btn-add-manual-student">
+                <svg class="icon" viewBox="0 0 20 20" fill="none"><path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                Tambah Manual
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-export-csv">
+                <svg class="icon" viewBox="0 0 20 20" fill="none"><path d="M10 3v9m0 0l-3.5-3.5M10 12l3.5-3.5M4 14.5v1A1.5 1.5 0 005.5 17h9a1.5 1.5 0 001.5-1.5v-1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                Export Excel (CSV)
+              </button>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-export-report-pdf">
+                <svg class="icon" viewBox="0 0 20 20" fill="none"><path d="M6 2.5h5.5L15 6v11.5a1 1 0 01-1 1H6a1 1 0 01-1-1v-14a1 1 0 011-1z" stroke="currentColor" stroke-width="1.6"/><path d="M11 2.5V6.5h4" stroke="currentColor" stroke-width="1.6"/></svg>
+                Unduh Laporan PDF
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm text-danger" id="btn-clear-students" title="Hapus semua data siswa pada ujian ini">
+                Hapus Semua
+              </button>
+            </div>
+          </div>
+
+          <!-- Search & Filter Bar -->
+          <div class="table-filter-bar">
+            <div class="search-input-wrap">
+              <svg class="icon" viewBox="0 0 20 20" fill="none"><circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.7"/><path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+              <input type="search" id="input-search-student" placeholder="Cari nama siswa atau nomor absen..." />
+            </div>
+            <div class="filter-controls">
+              <select id="select-filter-status" aria-label="Filter status">
+                <option value="all">Semua Status</option>
+                <option value="pass">Tuntas (≥ KKM)</option>
+                <option value="fail">Remedial (&lt; KKM)</option>
+                <option value="review">Perlu Tinjauan (Ganda/Kosong)</option>
+              </select>
+              <select id="select-sort-students" aria-label="Urutkan siswa">
+                <option value="absen-asc">Urut: No. Absen (1–36)</option>
+                <option value="score-desc">Urut: Nilai Tertinggi</option>
+                <option value="score-asc">Urut: Nilai Terendah</option>
+                <option value="name-asc">Urut: Nama (A–Z)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="col-absen">Absen</th>
+                  <th>Nama Siswa</th>
+                  <th class="col-num">Benar</th>
+                  <th class="col-num">Salah</th>
+                  <th class="col-num">Kosong/Ganda</th>
+                  <th class="col-num">Nilai</th>
+                  <th>Status</th>
+                  <th class="col-actions">Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="students-tbody">
+                <!-- Populated dynamically -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Item Analysis Card -->
+        <div class="card analysis-card" id="item-analysis-card" hidden>
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Analisis Butir Soal</h2>
+              <p class="card-desc">Persentase siswa yang menjawab benar pada setiap nomor soal (hijau ≥ 75%, kuning 50–74%, merah &lt; 50%).</p>
+            </div>
+          </div>
+          <div class="analysis-grid" id="item-analysis-grid">
+            <!-- Populated dynamically -->
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="app-footer">
+      <div class="footer-inner">
+        <span><strong>KoreksiLJK</strong> — Proses koreksi berjalan 100% di browser Anda (privasi dokumen terjaga).</span>
+        <span>Mendukung A–E • Deteksi Silang (✕) dalam Kotak • Maks. 36 Siswa</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ================= MODAL: INSPECT & EDIT STUDENT ================= -->
+  <div class="modal-backdrop" id="student-modal" hidden role="dialog" aria-modal="true" aria-labelledby="student-modal-title">
+    <div class="modal-panel modal-xl">
+      <div class="modal-header">
+        <div>
+          <h3 id="student-modal-title">Inspeksi &amp; Edit Jawaban Siswa</h3>
+          <p class="muted-sm" id="student-modal-subtitle">Periksa tanda silang pada lembar scan dan perbaiki jawaban bila diperlukan.</p>
+        </div>
+        <button type="button" class="btn-icon-close" id="btn-close-student-modal" aria-label="Tutup">&times;</button>
+      </div>
+
+      <div class="modal-body student-modal-body">
+        <!-- Left: Scanned sheet with overlay -->
+        <div class="modal-scan-pane">
+          <div class="modal-scan-toolbar">
+            <span class="muted-sm" id="modal-scan-source">Sumber: —</span>
+            <div class="btn-group">
+              <button type="button" class="btn btn-ghost btn-xs" id="btn-toggle-overlay">Sembunyikan Overlay</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="btn-zoom-out">−</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="btn-zoom-reset">100%</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="btn-zoom-in">+</button>
+            </div>
+          </div>
+          <div class="modal-canvas-scroll" id="modal-canvas-scroll">
+            <canvas id="modal-student-canvas"></canvas>
+            <div class="modal-no-image" id="modal-no-image" hidden>
+              <p>Data siswa ini ditambahkan secara manual (tidak memiliki gambar scan PDF).</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Identity + Answer Editor -->
+        <div class="modal-editor-pane">
+          <div class="modal-identity-grid">
+            <div class="form-group">
+              <label for="modal-student-absen">No. Absen (1–36)</label>
+              <input type="number" id="modal-student-absen" min="1" max="36" />
+            </div>
+            <div class="form-group span-2">
+              <label for="modal-student-name">Nama Siswa</label>
+              <input type="text" id="modal-student-name" placeholder="Masukkan nama siswa..." />
+            </div>
+          </div>
+
+          <div class="modal-live-score" id="modal-live-score">
+            <!-- Live Benar / Salah / Kosong / Nilai -->
+          </div>
+
+          <div class="modal-answers-header">
+            <span>Klik kotak A–E untuk mengedit jawaban (klik ulang untuk kosongkan)</span>
+          </div>
+          <div class="modal-answers-list" id="modal-answers-list">
+            <!-- Populated dynamically -->
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-danger-outline" id="btn-modal-delete-student">Hapus Siswa Ini</button>
+        <div class="btn-group">
+          <button type="button" class="btn btn-ghost" id="btn-modal-cancel-student">Batal</button>
+          <button type="button" class="btn btn-primary" id="btn-modal-save-student">Simpan Perubahan</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL: CONFIRM DIALOG ================= -->
+  <div class="modal-backdrop" id="confirm-modal" hidden role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="modal-panel modal-sm">
+      <div class="modal-header">
+        <h3 id="confirm-title">Konfirmasi</h3>
+        <button type="button" class="btn-icon-close" id="btn-confirm-close" aria-label="Tutup">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p id="confirm-message"></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" id="btn-confirm-cancel">Batal</button>
+        <button type="button" class="btn btn-danger" id="btn-confirm-ok">Hapus</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <!-- Main Entry Script -->
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,1736 @@
+/**
+ * KoreksiLJK — Main Application Controller
+ * Coordinates Exam/Key CRUD, PDF Scanning (max 36 students), Interactive Calibration,
+ * Student Inspection/Edit Modal, Delete actions, and Exports.
+ */
+
+import {
+  MAX_STUDENTS,
+  OPTIONS,
+  getDefaultManualCalibration,
+} from './template-spec.js';
+import {
+  scanPageCanvas,
+  drawVerificationOverlay,
+} from './omr-engine.js';
+import { renderPdfFilesToCanvases } from './pdf-service.js';
+import {
+  downloadPrintableLJK,
+  generateSimulatedScanPdf,
+  downloadGradeReportPdf,
+} from './ljk-generator.js';
+import {
+  generateId,
+  todayISO,
+  gradeAnswers,
+  regradeExamStudents,
+  computeClassStats,
+  computeItemAnalysis,
+  loadState,
+  saveState,
+  exportStateAsJsonBlob,
+} from './storage.js';
+import {
+  downloadExcelCsv,
+  triggerBlobDownload,
+} from './export-service.js';
+
+// ============================================================================
+// Application Runtime State
+// ============================================================================
+
+let appState = loadState();
+let currentTab = 'setup';
+
+// Editor working copy for answer key grid before pressing Save
+let editorKeyDraft = [];
+let editingExamId = null; // null when creating new, examId when editing existing
+
+// In-memory cache of rendered scan canvases & OMR detection results per student ID
+// Map<studentId, { canvas: HTMLCanvasElement, scanResult: object }>
+const scanRuntimeCache = new Map();
+
+// Active preview index inside Tab 2 (maps to students of active exam that have scan canvases)
+let previewPageIdx = 0;
+
+// Manual calibration corner drag state on preview canvas
+let dragHandle = null; // 'tl' | 'tr' | 'bl' | 'br' | null
+
+// Student modal state
+let modalStudentId = null;
+let modalAnswersDraft = [];
+let modalZoom = 1.0;
+let modalShowOverlay = true;
+
+// Confirm modal callback
+let confirmResolve = null;
+
+// ============================================================================
+// DOM References
+// ============================================================================
+
+const $ = (id) => document.getElementById(id);
+
+const els = {
+  // Tabs & Context
+  tabBtns: document.querySelectorAll('.step-tab'),
+  tabPanels: {
+    setup: $('panel-setup'),
+    scan: $('panel-scan'),
+    results: $('panel-results'),
+  },
+  navStudentCount: $('nav-student-count'),
+  ctxMapel: $('ctx-mapel'),
+  ctxExamName: $('ctx-exam-name'),
+  ctxTeacher: $('ctx-teacher'),
+  ctxQuestions: $('ctx-questions'),
+  ctxCapacityFill: $('ctx-capacity-fill'),
+  ctxCapacityText: $('ctx-capacity-text'),
+
+  // Backup
+  btnBackupExport: $('btn-backup-export'),
+  inputBackupImport: $('input-backup-import'),
+
+  // Tab 1: Setup & Answer Key
+  savedExamsList: $('saved-exams-list'),
+  btnNewExam: $('btn-new-exam'),
+  examForm: $('exam-form'),
+  examFormHeading: $('exam-form-heading'),
+  examEditBadge: $('exam-edit-badge'),
+  btnCancelEdit: $('btn-cancel-edit'),
+  btnSaveExam: $('btn-save-exam'),
+  fieldExamId: $('field-exam-id'),
+  fieldExamTitle: $('field-exam-title'),
+  fieldTeacher: $('field-teacher'),
+  fieldSubject: $('field-subject'),
+  fieldClass: $('field-class'),
+  fieldDate: $('field-date'),
+  fieldNumQuestions: $('field-num-questions'),
+  fieldKkm: $('field-kkm'),
+  quickPills: document.querySelectorAll('.pill-btn[data-qcount]'),
+  keyFilledBadge: $('key-filled-badge'),
+  btnKeyRandom: $('btn-key-random'),
+  btnKeyClear: $('btn-key-clear'),
+  inputQuickKey: $('input-quick-key'),
+  btnApplyQuickKey: $('btn-apply-quick-key'),
+  answerKeyGrid: $('answer-key-grid'),
+  btnDownloadLjk: $('btn-download-ljk'),
+  btnGotoScan: $('btn-goto-scan'),
+
+  // Tab 2: Scan & OMR
+  dropzone: $('pdf-dropzone'),
+  inputPdfFiles: $('input-pdf-files'),
+  btnGenerateDemoPdf: $('btn-generate-demo-pdf'),
+  selectScanMode: $('select-scan-mode'),
+  rangeSensitivity: $('range-sensitivity'),
+  labelSensitivity: $('label-sensitivity'),
+  selectAppendMode: $('select-append-mode'),
+  manualCalBox: $('manual-cal-box'),
+  btnResetCal: $('btn-reset-cal'),
+  calCols: $('cal-cols'),
+  calTop: $('cal-top'),
+  calBottom: $('cal-bottom'),
+  calLeft: $('cal-left'),
+  calRight: $('cal-right'),
+  calColGap: $('cal-col-gap'),
+  calBoxScale: $('cal-box-scale'),
+  scanProgress: $('scan-progress'),
+  scanProgressText: $('scan-progress-text'),
+  scanProgressPct: $('scan-progress-pct'),
+  scanProgressBar: $('scan-progress-bar'),
+  scanFooterActions: $('scan-footer-actions'),
+  scanLoadedInfo: $('scan-loaded-info'),
+  btnRescanAll: $('btn-rescan-all'),
+  btnGotoResults: $('btn-goto-results'),
+  previewPager: $('preview-pager'),
+  btnPrevPage: $('btn-prev-page'),
+  btnNextPage: $('btn-next-page'),
+  previewPageLabel: $('preview-page-label'),
+  previewEmpty: $('preview-empty'),
+  previewCanvasWrap: $('preview-canvas-wrap'),
+  previewCanvas: $('preview-canvas'),
+  previewLegend: $('preview-legend'),
+  previewFiducialStatus: $('preview-fiducial-status'),
+
+  // Tab 3: Results & Student CRUD
+  kpiCount: $('kpi-count'),
+  kpiNeedReview: $('kpi-need-review'),
+  kpiAvg: $('kpi-avg'),
+  kpiKkmLabel: $('kpi-kkm-label'),
+  kpiMinMax: $('kpi-minmax'),
+  kpiPassRate: $('kpi-pass-rate'),
+  kpiPassCounts: $('kpi-pass-counts'),
+  resultsMetaSubtitle: $('results-meta-subtitle'),
+  btnAddManualStudent: $('btn-add-manual-student'),
+  btnExportCsv: $('btn-export-csv'),
+  btnExportReportPdf: $('btn-export-report-pdf'),
+  btnClearStudents: $('btn-clear-students'),
+  inputSearchStudent: $('input-search-student'),
+  selectFilterStatus: $('select-filter-status'),
+  selectSortStudents: $('select-sort-students'),
+  studentsTbody: $('students-tbody'),
+  itemAnalysisCard: $('item-analysis-card'),
+  itemAnalysisGrid: $('item-analysis-grid'),
+
+  // Student Edit Modal
+  studentModal: $('student-modal'),
+  studentModalTitle: $('student-modal-title'),
+  studentModalSubtitle: $('student-modal-subtitle'),
+  btnCloseStudentModal: $('btn-close-student-modal'),
+  modalScanSource: $('modal-scan-source'),
+  btnToggleOverlay: $('btn-toggle-overlay'),
+  btnZoomOut: $('btn-zoom-out'),
+  btnZoomReset: $('btn-zoom-reset'),
+  btnZoomIn: $('btn-zoom-in'),
+  modalStudentCanvas: $('modal-student-canvas'),
+  modalNoImage: $('modal-no-image'),
+  modalStudentAbsen: $('modal-student-absen'),
+  modalStudentName: $('modal-student-name'),
+  modalLiveScore: $('modal-live-score'),
+  modalAnswersList: $('modal-answers-list'),
+  btnModalDeleteStudent: $('btn-modal-delete-student'),
+  btnModalCancelStudent: $('btn-modal-cancel-student'),
+  btnModalSaveStudent: $('btn-modal-save-student'),
+
+  // Confirm Modal
+  confirmModal: $('confirm-modal'),
+  confirmTitle: $('confirm-title'),
+  confirmMessage: $('confirm-message'),
+  btnConfirmClose: $('btn-confirm-close'),
+  btnConfirmCancel: $('btn-confirm-cancel'),
+  btnConfirmOk: $('btn-confirm-ok'),
+
+  // Toast
+  toastContainer: $('toast-container'),
+};
+
+// ============================================================================
+// Utility Helpers
+// ============================================================================
+
+function getActiveExam() {
+  return appState.exams.find((e) => e.id === appState.activeExamId) || appState.exams[0] || null;
+}
+
+function persist() {
+  saveState(appState);
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function showToast(message, type = 'info') {
+  const toast = document.createElement('div');
+  toast.className = `toast ${type}`;
+  toast.textContent = message;
+  els.toastContainer.appendChild(toast);
+  setTimeout(() => {
+    toast.style.opacity = '0';
+    toast.style.transform = 'translateY(6px)';
+    toast.style.transition = 'all 0.2s ease';
+    setTimeout(() => toast.remove(), 220);
+  }, 3600);
+}
+
+function openConfirm({ title = 'Konfirmasi', message, okLabel = 'Hapus', danger = true }) {
+  return new Promise((resolve) => {
+    confirmResolve = resolve;
+    els.confirmTitle.textContent = title;
+    els.confirmMessage.textContent = message;
+    els.btnConfirmOk.textContent = okLabel;
+    els.btnConfirmOk.className = danger ? 'btn btn-danger' : 'btn btn-primary';
+    els.confirmModal.hidden = false;
+  });
+}
+
+function closeConfirm(result) {
+  els.confirmModal.hidden = true;
+  if (confirmResolve) {
+    const fn = confirmResolve;
+    confirmResolve = null;
+    fn(result);
+  }
+}
+
+function switchTab(tabName) {
+  currentTab = tabName;
+  els.tabBtns.forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === tabName);
+  });
+  Object.entries(els.tabPanels).forEach(([key, panel]) => {
+    panel.classList.toggle('active', key === tabName);
+  });
+
+  if (tabName === 'scan') {
+    syncScanSettingsUI();
+    renderScanPreview();
+  } else if (tabName === 'results') {
+    renderResultsTab();
+  }
+}
+
+// ============================================================================
+// Context Header Bar
+// ============================================================================
+
+function renderContextBar() {
+  const exam = getActiveExam();
+  if (!exam) {
+    els.ctxMapel.textContent = 'Belum ada Mapel';
+    els.ctxExamName.textContent = 'Buat paket ujian terlebih dahulu';
+    els.ctxTeacher.textContent = 'Guru: —';
+    els.ctxQuestions.textContent = 'Soal: 0';
+    els.ctxCapacityFill.style.width = '0%';
+    els.ctxCapacityText.textContent = `0 / ${MAX_STUDENTS}`;
+    els.navStudentCount.textContent = `0/${MAX_STUDENTS}`;
+    return;
+  }
+
+  const count = exam.students.length;
+  const pct = Math.min(100, Math.round((count / MAX_STUDENTS) * 100));
+
+  els.ctxMapel.textContent = exam.subject || 'Tanpa Mapel';
+  els.ctxExamName.textContent = exam.title || 'Paket Ujian';
+  els.ctxTeacher.textContent = `Guru: ${exam.teacher || '—'}`;
+  els.ctxQuestions.textContent = `Soal: ${exam.numQuestions} (A–E)`;
+  els.ctxCapacityFill.style.width = `${pct}%`;
+  els.ctxCapacityFill.classList.toggle('full', count >= MAX_STUDENTS);
+  els.ctxCapacityText.textContent = `${count} / ${MAX_STUDENTS}`;
+  els.navStudentCount.textContent = `${count}/${MAX_STUDENTS}`;
+}
+
+// ============================================================================
+// TAB 1: Saved Exams List + Exam Form & Answer Key Tool (CRUD)
+// ============================================================================
+
+function renderSavedExamsList() {
+  const active = getActiveExam();
+  if (appState.exams.length === 0) {
+    els.savedExamsList.innerHTML = `<p class="muted-sm">Belum ada paket ujian tersimpan.</p>`;
+    return;
+  }
+
+  els.savedExamsList.innerHTML = appState.exams
+    .map((exam) => {
+      const isActive = active && active.id === exam.id;
+      const filledKeys = exam.answerKey.filter(Boolean).length;
+      return `
+        <div class="exam-item ${isActive ? 'active' : ''}" data-exam-id="${exam.id}">
+          <div class="exam-item-top">
+            <div>
+              <div class="exam-item-title">${escapeHtml(exam.title)}</div>
+              <span class="exam-item-subject">${escapeHtml(exam.subject || '-')}</span>
+            </div>
+          </div>
+          <div class="exam-item-meta">
+            <span>Guru: ${escapeHtml(exam.teacher || '-')}</span>
+            <span>${exam.numQuestions} soal (${filledKeys} kunci)</span>
+          </div>
+          <div class="exam-item-actions">
+            <span class="exam-item-count">${exam.students.length}/${MAX_STUDENTS} siswa</span>
+            <div class="btn-group">
+              <button type="button" class="btn btn-ghost btn-xs" data-action="edit-exam" data-id="${exam.id}">Edit</button>
+              <button type="button" class="btn btn-ghost btn-xs text-danger" data-action="delete-exam" data-id="${exam.id}">Hapus</button>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function loadExamIntoForm(exam, isEditMode = true) {
+  editingExamId = isEditMode && exam ? exam.id : null;
+
+  if (exam && isEditMode) {
+    els.examFormHeading.textContent = 'Edit Paket Ujian & Kunci Jawaban';
+    els.examEditBadge.hidden = false;
+    els.btnCancelEdit.hidden = false;
+    els.btnSaveExam.innerHTML = `
+      <svg class="icon" viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5l3.5 3.5 7.5-8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      Simpan Perubahan
+    `;
+    els.fieldExamId.value = exam.id;
+    els.fieldExamTitle.value = exam.title || '';
+    els.fieldTeacher.value = exam.teacher || '';
+    els.fieldSubject.value = exam.subject || '';
+    els.fieldClass.value = exam.className || '';
+    els.fieldDate.value = exam.date || todayISO();
+    els.fieldNumQuestions.value = exam.numQuestions || 20;
+    els.fieldKkm.value = exam.kkm ?? 75;
+    editorKeyDraft = Array.from({ length: exam.numQuestions }, (_, i) => exam.answerKey?.[i] || '');
+  } else {
+    els.examFormHeading.textContent = 'Buat Paket Ujian Baru';
+    els.examEditBadge.hidden = true;
+    els.btnCancelEdit.hidden = appState.exams.length === 0;
+    els.btnSaveExam.innerHTML = `
+      <svg class="icon" viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5l3.5 3.5 7.5-8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      Simpan Paket Ujian
+    `;
+    els.fieldExamId.value = '';
+    els.fieldExamTitle.value = '';
+    els.fieldTeacher.value = '';
+    els.fieldSubject.value = '';
+    els.fieldClass.value = '';
+    els.fieldDate.value = todayISO();
+    els.fieldNumQuestions.value = 20;
+    els.fieldKkm.value = 75;
+    editorKeyDraft = Array(20).fill('');
+  }
+
+  els.inputQuickKey.value = '';
+  syncQuestionCountPills(Number(els.fieldNumQuestions.value));
+  renderAnswerKeyGrid();
+}
+
+function syncQuestionCountPills(count) {
+  els.quickPills.forEach((btn) => {
+    btn.classList.toggle('active', Number(btn.dataset.qcount) === count);
+  });
+}
+
+function resizeKeyDraft(newCount) {
+  const clamped = Math.max(1, Math.min(50, Number(newCount) || 20));
+  els.fieldNumQuestions.value = clamped;
+  syncQuestionCountPills(clamped);
+  editorKeyDraft = Array.from({ length: clamped }, (_, i) => editorKeyDraft[i] || '');
+  renderAnswerKeyGrid();
+}
+
+function renderAnswerKeyGrid() {
+  const count = editorKeyDraft.length;
+  const filled = editorKeyDraft.filter((v) => OPTIONS.includes(v)).length;
+
+  els.keyFilledBadge.textContent = `Terisi: ${filled} / ${count}`;
+  els.keyFilledBadge.classList.toggle('complete', filled === count && count > 0);
+
+  els.answerKeyGrid.innerHTML = editorKeyDraft
+    .map((selected, idx) => {
+      const qNum = idx + 1;
+      const buttons = OPTIONS.map(
+        (opt) => `
+          <button
+            type="button"
+            class="opt-box ${selected === opt ? 'selected' : ''}"
+            data-qidx="${idx}"
+            data-opt="${opt}"
+            aria-label="Soal ${qNum} pilihan ${opt}"
+            aria-pressed="${selected === opt}"
+          >${opt}</button>
+        `
+      ).join('');
+      return `
+        <div class="key-row ${selected ? '' : 'missing'}">
+          <span class="key-num">${String(qNum).padStart(2, '0')}.</span>
+          <div class="opt-boxes">${buttons}</div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function handleExamFormSubmit(e) {
+  e.preventDefault();
+
+  const title = els.fieldExamTitle.value.trim();
+  const teacher = els.fieldTeacher.value.trim();
+  const subject = els.fieldSubject.value.trim();
+  const className = els.fieldClass.value.trim();
+  const date = els.fieldDate.value || todayISO();
+  const numQuestions = Math.max(1, Math.min(50, Number(els.fieldNumQuestions.value) || 20));
+  const kkm = Math.max(0, Math.min(100, Number(els.fieldKkm.value) || 75));
+
+  if (!title) {
+    showToast('Mohon isi Nama Ujian / Tes terlebih dahulu.', 'warning');
+    els.fieldExamTitle.focus();
+    return;
+  }
+  if (!teacher) {
+    showToast('Mohon isi Nama Guru terlebih dahulu.', 'warning');
+    els.fieldTeacher.focus();
+    return;
+  }
+  if (!subject) {
+    showToast('Mohon isi Mata Pelajaran (Mapel) terlebih dahulu.', 'warning');
+    els.fieldSubject.focus();
+    return;
+  }
+
+  const normalizedKey = Array.from({ length: numQuestions }, (_, i) =>
+    OPTIONS.includes(editorKeyDraft[i]) ? editorKeyDraft[i] : ''
+  );
+  const missingCount = normalizedKey.filter((v) => !v).length;
+
+  if (editingExamId) {
+    const existing = appState.exams.find((x) => x.id === editingExamId);
+    if (existing) {
+      existing.title = title;
+      existing.teacher = teacher;
+      existing.subject = subject;
+      existing.className = className;
+      existing.date = date;
+      existing.numQuestions = numQuestions;
+      existing.kkm = kkm;
+      existing.answerKey = normalizedKey;
+      existing.updatedAt = Date.now();
+      regradeExamStudents(existing);
+      appState.activeExamId = existing.id;
+      persist();
+      renderAll();
+      showToast(
+        missingCount > 0
+          ? `Perubahan disimpan (${missingCount} kunci belum diisi). Nilai siswa otomatis diperbarui.`
+          : 'Paket ujian & kunci jawaban berhasil diperbarui!',
+        'success'
+      );
+      return;
+    }
+  }
+
+  // Create new exam
+  const newExam = {
+    id: generateId('exam'),
+    title,
+    teacher,
+    subject,
+    className,
+    date,
+    numQuestions,
+    kkm,
+    answerKey: normalizedKey,
+    scanMode: 'auto',
+    sensitivity: 0.09,
+    manualCalibration: getDefaultManualCalibration(numQuestions),
+    students: [],
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+
+  appState.exams.unshift(newExam);
+  appState.activeExamId = newExam.id;
+  persist();
+  loadExamIntoForm(newExam, true);
+  renderAll();
+  showToast(
+    missingCount > 0
+      ? `Paket ujian "${subject}" dibuat (${missingCount} kunci masih kosong).`
+      : `Paket ujian "${subject}" berhasil disimpan!`,
+    'success'
+  );
+}
+
+async function handleDeleteExam(examId) {
+  const target = appState.exams.find((e) => e.id === examId);
+  if (!target) return;
+
+  const confirmed = await openConfirm({
+    title: 'Hapus Paket Ujian?',
+    message: `Paket "${target.title}" (${target.subject}) beserta ${target.students.length} data hasil koreksi siswa di dalamnya akan dihapus permanen.`,
+    okLabel: 'Ya, Hapus Paket',
+    danger: true,
+  });
+  if (!confirmed) return;
+
+  // Release runtime scan cache for deleted exam's students
+  for (const st of target.students) {
+    scanRuntimeCache.delete(st.id);
+  }
+
+  appState.exams = appState.exams.filter((e) => e.id !== examId);
+  if (appState.activeExamId === examId) {
+    appState.activeExamId = appState.exams[0]?.id || null;
+  }
+
+  if (appState.exams.length === 0) {
+    loadExamIntoForm(null, false);
+  } else {
+    loadExamIntoForm(getActiveExam(), true);
+  }
+
+  persist();
+  renderAll();
+  showToast(`Paket ujian "${target.title}" telah dihapus.`, 'info');
+}
+
+// ============================================================================
+// TAB 2: PDF Upload, OMR X-Mark Detection, & Visual Calibration
+// ============================================================================
+
+function getScannedStudentsOfActiveExam() {
+  const exam = getActiveExam();
+  if (!exam) return [];
+  return exam.students.filter((st) => scanRuntimeCache.has(st.id));
+}
+
+function syncScanSettingsUI() {
+  const exam = getActiveExam();
+  if (!exam) return;
+
+  els.selectScanMode.value = exam.scanMode || 'auto';
+  els.rangeSensitivity.value = exam.sensitivity ?? 0.09;
+  updateSensitivityLabel(Number(els.rangeSensitivity.value));
+
+  const isManual = els.selectScanMode.value === 'manual';
+  els.manualCalBox.hidden = !isManual;
+  els.previewCanvas.classList.toggle('calibrating', isManual);
+
+  const cal = exam.manualCalibration || getDefaultManualCalibration(exam.numQuestions);
+  els.calCols.value = cal.cols;
+  els.calTop.value = cal.topPct;
+  els.calBottom.value = cal.bottomPct;
+  els.calLeft.value = cal.leftPct;
+  els.calRight.value = cal.rightPct;
+  els.calColGap.value = cal.colGapPct;
+  els.calBoxScale.value = cal.boxScalePct;
+}
+
+function updateSensitivityLabel(val) {
+  let desc = 'Normal';
+  if (val <= 0.065) desc = 'Tinggi / Tinta Tipis';
+  else if (val >= 0.13) desc = 'Ketat / Tinta Tebal';
+  els.labelSensitivity.textContent = `${desc} (${val.toFixed(3)})`;
+}
+
+function readManualCalFromInputs() {
+  const topPct = Math.max(5, Math.min(88, Number(els.calTop.value) || 28));
+  const bottomPct = Math.max(topPct + 8, Math.min(98, Number(els.calBottom.value) || 90));
+  const leftPct = Math.max(2, Math.min(82, Number(els.calLeft.value) || 16));
+  const rightPct = Math.max(leftPct + 12, Math.min(98, Number(els.calRight.value) || 90));
+
+  return {
+    cols: Math.max(1, Math.min(3, Number(els.calCols.value) || 2)),
+    topPct,
+    bottomPct,
+    leftPct,
+    rightPct,
+    colGapPct: Math.max(0, Math.min(30, Number(els.calColGap.value) || 12)),
+    boxScalePct: Math.max(35, Math.min(95, Number(els.calBoxScale.value) || 70)),
+  };
+}
+
+function setScanProgress(visible, text = '', pct = 0) {
+  els.scanProgress.hidden = !visible;
+  els.scanProgressText.textContent = text;
+  els.scanProgressPct.textContent = `${Math.round(pct)}%`;
+  els.scanProgressBar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+}
+
+function getNextAvailableAbsen(existingStudents) {
+  const used = new Set(existingStudents.map((s) => Number(s.absen)));
+  for (let i = 1; i <= MAX_STUDENTS; i++) {
+    if (!used.has(i)) return i;
+  }
+  return Math.min(MAX_STUDENTS, existingStudents.length + 1);
+}
+
+/**
+ * Core PDF processing pipeline: rasterizes uploaded PDF files (up to 36 total students),
+ * runs OMR X-in-box detection on each page, grades against active exam key, and updates UI.
+ */
+async function processPdfFiles(fileList, presetNames = null) {
+  const exam = getActiveExam();
+  if (!exam) {
+    showToast('Buat dan simpan paket ujian terlebih dahulu pada Langkah 1.', 'warning');
+    switchTab('setup');
+    return;
+  }
+
+  const pdfFiles = Array.from(fileList || []).filter(
+    (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
+  );
+  if (pdfFiles.length === 0) {
+    showToast('Mohon pilih file berformat PDF (.pdf).', 'warning');
+    return;
+  }
+
+  const replaceMode = els.selectAppendMode.value === 'replace';
+  const currentCount = replaceMode ? 0 : exam.students.length;
+  const remainingSlots = MAX_STUDENTS - currentCount;
+
+  if (remainingSlots <= 0) {
+    showToast(
+      `Kuota maksimal ${MAX_STUDENTS} siswa sudah penuh! Hapus beberapa siswa atau pilih mode "Ganti seluruh hasil scan".`,
+      'warning'
+    );
+    return;
+  }
+
+  if (replaceMode) {
+    for (const st of exam.students) {
+      scanRuntimeCache.delete(st.id);
+    }
+    exam.students = [];
+  }
+
+  // Persist latest scan settings on the active exam
+  exam.scanMode = els.selectScanMode.value;
+  exam.sensitivity = Number(els.rangeSensitivity.value);
+  exam.manualCalibration = readManualCalFromInputs();
+
+  try {
+    setScanProgress(true, 'Memuat pembaca PDF...', 5);
+
+    const { pages, skippedCount } = await renderPdfFilesToCanvases(pdfFiles, {
+      maxPages: remainingSlots,
+      targetWidth: 1240,
+      onProgress: ({ current, total, fileName, pageNum }) => {
+        const pct = 10 + (current / Math.max(1, total)) * 45;
+        setScanProgress(true, `Merender ${fileName} (Hal. ${pageNum}) — ${current}/${total}`, pct);
+      },
+    });
+
+    if (pages.length === 0) {
+      setScanProgress(false);
+      showToast('PDF tidak memiliki halaman yang dapat dibaca.', 'warning');
+      return;
+    }
+
+    let fiducialMatches = 0;
+    let totalDoubtful = 0;
+
+    for (let i = 0; i < pages.length; i++) {
+      const p = pages[i];
+      const pct = 55 + ((i + 1) / pages.length) * 42;
+      setScanProgress(true, `Mendeteksi tanda silang (✕) halaman ${i + 1} / ${pages.length}...`, pct);
+
+      // Yield briefly so browser paints smooth progress bar
+      await new Promise((r) => setTimeout(r, 10));
+
+      const scanResult = scanPageCanvas(p.canvas, {
+        numQuestions: exam.numQuestions,
+        mode: exam.scanMode,
+        sensitivity: exam.sensitivity,
+        manualCalibration: exam.manualCalibration,
+      });
+
+      if (scanResult.fiducialsFound) fiducialMatches++;
+      totalDoubtful += scanResult.doubtfulCount;
+
+      const absen = getNextAvailableAbsen(exam.students);
+      const defaultName = presetNames?.[i]?.name || `Siswa ${String(absen).padStart(2, '0')}`;
+      const grade = gradeAnswers(scanResult.answers, exam.answerKey, exam.numQuestions);
+
+      const studentObj = {
+        id: generateId('stu'),
+        absen: presetNames?.[i]?.absen || absen,
+        name: defaultName,
+        sourceFile: p.fileName,
+        sourcePage: p.pageNumber,
+        answers: [...scanResult.answers],
+        ...grade,
+        editedManually: false,
+      };
+
+      exam.students.push(studentObj);
+      scanRuntimeCache.set(studentObj.id, {
+        canvas: p.canvas,
+        scanResult,
+      });
+    }
+
+    setScanProgress(true, 'Selesai mengoreksi!', 100);
+    setTimeout(() => setScanProgress(false), 600);
+
+    previewPageIdx = Math.max(0, getScannedStudentsOfActiveExam().length - pages.length);
+    persist();
+    renderAll();
+    renderScanPreview();
+
+    let msg = `Berhasil mengoreksi ${pages.length} lembar siswa!`;
+    if (skippedCount > 0) {
+      msg += ` (${skippedCount} halaman dilewati karena batas maksimal ${MAX_STUDENTS} siswa).`;
+    }
+    if (exam.scanMode === 'auto' && fiducialMatches === 0) {
+      showToast(
+        `${msg} Penanda sudut template tidak terdeteksi — jika memakai LJK sendiri, pilih "Kalibrasi Manual".`,
+        'warning'
+      );
+    } else if (totalDoubtful > 0) {
+      showToast(`${msg} Terdapat ${totalDoubtful} jawaban ganda/ragu yang ditandai kuning untuk dicek.`, 'info');
+    } else {
+      showToast(msg, 'success');
+    }
+  } catch (err) {
+    setScanProgress(false);
+    console.error(err);
+    showToast(err.message || 'Terjadi kesalahan saat memproses file PDF.', 'error');
+  }
+}
+
+/**
+ * Re-run OMR detection on all currently loaded scan canvases (e.g., after tuning sensitivity or manual calibration).
+ */
+function rescanLoadedPages(silent = false) {
+  const exam = getActiveExam();
+  if (!exam) return;
+
+  exam.scanMode = els.selectScanMode.value;
+  exam.sensitivity = Number(els.rangeSensitivity.value);
+  exam.manualCalibration = readManualCalFromInputs();
+
+  let rescanned = 0;
+  for (const st of exam.students) {
+    const cached = scanRuntimeCache.get(st.id);
+    if (!cached) continue;
+
+    const scanResult = scanPageCanvas(cached.canvas, {
+      numQuestions: exam.numQuestions,
+      mode: exam.scanMode,
+      sensitivity: exam.sensitivity,
+      manualCalibration: exam.manualCalibration,
+    });
+    cached.scanResult = scanResult;
+
+    // Only overwrite answers if not manually locked/edited, OR always overwrite on explicit rescan button
+    if (!silent || !st.editedManually) {
+      st.answers = [...scanResult.answers];
+      const g = gradeAnswers(st.answers, exam.answerKey, exam.numQuestions);
+      Object.assign(st, g);
+      st.editedManually = false;
+    }
+    rescanned++;
+  }
+
+  persist();
+  renderContextBar();
+  renderScanPreview();
+  if (currentTab === 'results') renderResultsTab();
+
+  if (!silent && rescanned > 0) {
+    showToast(`Koreksi ulang selesai untuk ${rescanned} lembar scan.`, 'success');
+  }
+}
+
+/**
+ * Render the active scanned page + OMR visual overlay onto Tab 2's preview canvas.
+ */
+function renderScanPreview() {
+  const exam = getActiveExam();
+  const scannedList = getScannedStudentsOfActiveExam();
+
+  if (!exam || scannedList.length === 0) {
+    els.previewEmpty.hidden = false;
+    els.previewCanvasWrap.hidden = true;
+    els.previewPager.hidden = true;
+    els.previewLegend.hidden = true;
+    els.scanFooterActions.hidden = true;
+    return;
+  }
+
+  previewPageIdx = Math.max(0, Math.min(scannedList.length - 1, previewPageIdx));
+  const student = scannedList[previewPageIdx];
+  const cached = scanRuntimeCache.get(student.id);
+  if (!cached) return;
+
+  els.previewEmpty.hidden = true;
+  els.previewCanvasWrap.hidden = false;
+  els.previewPager.hidden = false;
+  els.previewLegend.hidden = false;
+  els.scanFooterActions.hidden = false;
+
+  els.previewPageLabel.textContent = `${previewPageIdx + 1} / ${scannedList.length} (${student.name})`;
+  els.scanLoadedInfo.textContent = `${scannedList.length} lembar dimuat (${exam.students.length}/${MAX_STUDENTS} siswa)`;
+
+  const src = cached.canvas;
+  const maxDisplayW = 760;
+  const scale = Math.min(1, maxDisplayW / src.width);
+  const outW = Math.round(src.width * scale);
+  const outH = Math.round(src.height * scale);
+
+  const canvas = els.previewCanvas;
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(src, 0, 0, outW, outH);
+
+  drawVerificationOverlay(ctx, cached.scanResult, {
+    answerKey: exam.answerKey,
+    overrideAnswers: student.answers,
+    showOverlay: true,
+    mode: exam.scanMode,
+    manualCalibration: exam.manualCalibration,
+    scaleX: scale,
+    scaleY: scale,
+  });
+
+  if (exam.scanMode === 'auto') {
+    els.previewFiducialStatus.textContent = cached.scanResult.fiducialsFound
+      ? '✓ Auto-Fiducial Aktif'
+      : '⚠ Fiducial tidak ditemukan (pakai posisi baku / pilih Kalibrasi Manual)';
+  } else {
+    els.previewFiducialStatus.textContent = 'Mode Kalibrasi Manual (seret sudut biru)';
+  }
+}
+
+/**
+ * Interactive corner handle dragging on the preview canvas for Manual Calibration mode.
+ */
+function setupCalibrationCanvasDrag() {
+  const getCanvasPct = (evt) => {
+    const rect = els.previewCanvas.getBoundingClientRect();
+    const xPct = ((evt.clientX - rect.left) / rect.width) * 100;
+    const yPct = ((evt.clientY - rect.top) / rect.height) * 100;
+    return { xPct, yPct };
+  };
+
+  els.previewCanvas.addEventListener('pointerdown', (evt) => {
+    const exam = getActiveExam();
+    if (!exam || exam.scanMode !== 'manual') return;
+    const cal = exam.manualCalibration;
+    const { xPct, yPct } = getCanvasPct(evt);
+
+    const handles = [
+      { id: 'tl', x: cal.leftPct, y: cal.topPct },
+      { id: 'tr', x: cal.rightPct, y: cal.topPct },
+      { id: 'bl', x: cal.leftPct, y: cal.bottomPct },
+      { id: 'br', x: cal.rightPct, y: cal.bottomPct },
+    ];
+
+    const hit = handles.find((h) => Math.hypot(h.x - xPct, h.y - yPct) < 4.5);
+    if (hit) {
+      dragHandle = hit.id;
+      els.previewCanvas.setPointerCapture(evt.pointerId);
+    }
+  });
+
+  els.previewCanvas.addEventListener('pointermove', (evt) => {
+    if (!dragHandle) return;
+    const exam = getActiveExam();
+    if (!exam) return;
+    const cal = exam.manualCalibration;
+    const { xPct, yPct } = getCanvasPct(evt);
+
+    const clampedX = Math.max(2, Math.min(98, Number(xPct.toFixed(1))));
+    const clampedY = Math.max(4, Math.min(98, Number(yPct.toFixed(1))));
+
+    if (dragHandle === 'tl' || dragHandle === 'bl') {
+      cal.leftPct = Math.min(cal.rightPct - 12, clampedX);
+    }
+    if (dragHandle === 'tr' || dragHandle === 'br') {
+      cal.rightPct = Math.max(cal.leftPct + 12, clampedX);
+    }
+    if (dragHandle === 'tl' || dragHandle === 'tr') {
+      cal.topPct = Math.min(cal.bottomPct - 8, clampedY);
+    }
+    if (dragHandle === 'bl' || dragHandle === 'br') {
+      cal.bottomPct = Math.max(cal.topPct + 8, clampedY);
+    }
+
+    syncScanSettingsUI();
+    // Live-update current preview page immediately while dragging
+    const scannedList = getScannedStudentsOfActiveExam();
+    const activeStudent = scannedList[previewPageIdx];
+    if (activeStudent) {
+      const cached = scanRuntimeCache.get(activeStudent.id);
+      if (cached) {
+        cached.scanResult = scanPageCanvas(cached.canvas, {
+          numQuestions: exam.numQuestions,
+          mode: 'manual',
+          sensitivity: exam.sensitivity,
+          manualCalibration: cal,
+        });
+        activeStudent.answers = [...cached.scanResult.answers];
+        Object.assign(activeStudent, gradeAnswers(activeStudent.answers, exam.answerKey, exam.numQuestions));
+      }
+    }
+    renderScanPreview();
+  });
+
+  const endDrag = () => {
+    if (!dragHandle) return;
+    dragHandle = null;
+    rescanLoadedPages(true);
+  };
+  els.previewCanvas.addEventListener('pointerup', endDrag);
+  els.previewCanvas.addEventListener('pointercancel', endDrag);
+}
+
+// ============================================================================
+// TAB 3: Results Table, KPIs, Item Analysis, & Student Edit/Delete CRUD
+// ============================================================================
+
+function renderResultsTab() {
+  const exam = getActiveExam();
+  if (!exam) return;
+
+  const stats = computeClassStats(exam);
+
+  // KPI cards
+  els.kpiCount.textContent = `${stats.count} / ${MAX_STUDENTS}`;
+  els.kpiNeedReview.textContent =
+    stats.needReviewCount > 0
+      ? `${stats.needReviewCount} siswa perlu tinjauan`
+      : 'Semua lembar bersih';
+  els.kpiAvg.textContent = stats.count > 0 ? stats.avg.toFixed(1) : '0.0';
+  els.kpiKkmLabel.textContent = `KKM: ${exam.kkm} • Mapel: ${exam.subject}`;
+  els.kpiMinMax.textContent =
+    stats.count > 0 ? `${stats.max.toFixed(1)} / ${stats.min.toFixed(1)}` : '—';
+  els.kpiPassRate.textContent = `${stats.passRate}%`;
+  els.kpiPassCounts.textContent = `${stats.passCount} tuntas • ${stats.failCount} remedial`;
+
+  els.resultsMetaSubtitle.textContent = `${exam.title} • Guru: ${exam.teacher} • Mapel: ${exam.subject} (${exam.numQuestions} soal A–E)`;
+
+  // Filter & sort students
+  const query = els.inputSearchStudent.value.trim().toLowerCase();
+  const statusFilter = els.selectFilterStatus.value;
+  const sortMode = els.selectSortStudents.value;
+
+  let list = [...exam.students];
+
+  if (query) {
+    list = list.filter(
+      (s) =>
+        (s.name || '').toLowerCase().includes(query) ||
+        String(s.absen || '').includes(query)
+    );
+  }
+
+  if (statusFilter === 'pass') {
+    list = list.filter((s) => s.score >= exam.kkm);
+  } else if (statusFilter === 'fail') {
+    list = list.filter((s) => s.score < exam.kkm);
+  } else if (statusFilter === 'review') {
+    list = list.filter((s) => s.multiple > 0 || s.blank > 0);
+  }
+
+  list.sort((a, b) => {
+    if (sortMode === 'score-desc') return b.score - a.score || (a.absen || 0) - (b.absen || 0);
+    if (sortMode === 'score-asc') return a.score - b.score || (a.absen || 0) - (b.absen || 0);
+    if (sortMode === 'name-asc') return (a.name || '').localeCompare(b.name || '', 'id');
+    return (a.absen || 0) - (b.absen || 0);
+  });
+
+  if (list.length === 0) {
+    els.studentsTbody.innerHTML = `
+      <tr class="empty-table-row">
+        <td colspan="8">
+          ${
+            exam.students.length === 0
+              ? 'Belum ada data hasil koreksi siswa. Unggah scan PDF di Langkah 2 atau klik "Tambah Manual".'
+              : 'Tidak ada siswa yang cocok dengan filter pencarian.'
+          }
+        </td>
+      </tr>
+    `;
+  } else {
+    els.studentsTbody.innerHTML = list
+      .map((st) => {
+        const isPass = st.score >= exam.kkm;
+        const needsReview = st.multiple > 0;
+        const hasScan = scanRuntimeCache.has(st.id);
+        const sourceNote = st.sourceFile
+          ? `${st.sourceFile} (Hal. ${st.sourcePage})${st.editedManually ? ' • Diedit' : ''}`
+          : st.editedManually
+            ? 'Input / Edit Manual'
+            : 'Input Manual';
+
+        return `
+          <tr>
+            <td class="col-absen"><span class="absen-pill">${String(st.absen || 0).padStart(2, '0')}</span></td>
+            <td>
+              <div class="student-name-cell">
+                ${escapeHtml(st.name || 'Tanpa Nama')}
+                <span class="student-source-sub">${escapeHtml(sourceNote)}</span>
+              </div>
+            </td>
+            <td class="col-num"><strong>${st.correct}</strong></td>
+            <td class="col-num">${st.wrong}</td>
+            <td class="col-num">${st.blank}${st.multiple > 0 ? ` / <strong class="text-danger">${st.multiple}</strong>` : ''}</td>
+            <td class="col-num">
+              <span class="score-badge ${isPass ? 'pass' : 'fail'}">${st.score.toFixed(1)}</span>
+            </td>
+            <td>
+              <span class="pill-status ${isPass ? 'pass' : 'fail'}">${isPass ? 'Tuntas' : 'Remedial'}</span>
+              ${needsReview ? `<span class="pill-status review" title="Ada ${st.multiple} soal ganda">Cek (${st.multiple})</span>` : ''}
+            </td>
+            <td class="col-actions">
+              <div class="btn-group">
+                <button type="button" class="btn btn-outline btn-xs" data-action="edit-student" data-id="${st.id}">
+                  ${hasScan ? 'Lihat / Edit' : 'Edit'}
+                </button>
+                <button type="button" class="btn btn-ghost btn-xs text-danger" data-action="delete-student" data-id="${st.id}">
+                  Hapus
+                </button>
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+
+  // Item analysis
+  const analysis = computeItemAnalysis(exam);
+  if (analysis.length > 0) {
+    els.itemAnalysisCard.hidden = false;
+    els.itemAnalysisGrid.innerHTML = analysis
+      .map((item) => {
+        const tier = item.pct >= 75 ? 'high' : item.pct >= 50 ? 'mid' : 'low';
+        return `
+          <div class="analysis-item" title="Soal ${item.number} (Kunci ${item.key}): ${item.correctCount} dari ${item.total} siswa benar">
+            <div class="analysis-top">
+              <strong>#${String(item.number).padStart(2, '0')} (${item.key})</strong>
+              <span>${item.pct}%</span>
+            </div>
+            <div class="analysis-bar-track">
+              <div class="analysis-bar-fill ${tier}" style="width: ${item.pct}%"></div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  } else {
+    els.itemAnalysisCard.hidden = true;
+  }
+}
+
+function handleAddManualStudent() {
+  const exam = getActiveExam();
+  if (!exam) return;
+  if (exam.students.length >= MAX_STUDENTS) {
+    showToast(`Batas maksimal ${MAX_STUDENTS} siswa sudah tercapai!`, 'warning');
+    return;
+  }
+
+  const absen = getNextAvailableAbsen(exam.students);
+  const blankAnswers = Array(exam.numQuestions).fill('');
+  const g = gradeAnswers(blankAnswers, exam.answerKey, exam.numQuestions);
+
+  const newStudent = {
+    id: generateId('stu'),
+    absen,
+    name: `Siswa ${String(absen).padStart(2, '0')}`,
+    sourceFile: '',
+    sourcePage: 0,
+    answers: blankAnswers,
+    ...g,
+    editedManually: true,
+  };
+
+  exam.students.push(newStudent);
+  persist();
+  renderAll();
+  openStudentModal(newStudent.id);
+}
+
+async function handleDeleteStudent(studentId) {
+  const exam = getActiveExam();
+  if (!exam) return;
+  const target = exam.students.find((s) => s.id === studentId);
+  if (!target) return;
+
+  const ok = await openConfirm({
+    title: 'Hapus Data Siswa?',
+    message: `Hapus hasil koreksi atas nama "${target.name}" (Absen ${target.absen})?`,
+    okLabel: 'Ya, Hapus',
+    danger: true,
+  });
+  if (!ok) return;
+
+  exam.students = exam.students.filter((s) => s.id !== studentId);
+  scanRuntimeCache.delete(studentId);
+
+  if (modalStudentId === studentId) {
+    closeStudentModal();
+  }
+
+  persist();
+  renderAll();
+  showToast(`Data siswa "${target.name}" berhasil dihapus.`, 'info');
+}
+
+async function handleClearAllStudents() {
+  const exam = getActiveExam();
+  if (!exam || exam.students.length === 0) return;
+
+  const ok = await openConfirm({
+    title: 'Hapus Semua Data Siswa?',
+    message: `Seluruh ${exam.students.length} hasil koreksi siswa pada ujian "${exam.title}" akan dihapus. Kunci jawaban tetap tersimpan.`,
+    okLabel: 'Hapus Semua',
+    danger: true,
+  });
+  if (!ok) return;
+
+  for (const st of exam.students) {
+    scanRuntimeCache.delete(st.id);
+  }
+  exam.students = [];
+  previewPageIdx = 0;
+
+  persist();
+  renderAll();
+  showToast('Seluruh hasil koreksi siswa pada ujian ini telah dibersihkan.', 'info');
+}
+
+// ============================================================================
+// Student Inspection & Edit Modal
+// ============================================================================
+
+function openStudentModal(studentId) {
+  const exam = getActiveExam();
+  if (!exam) return;
+  const student = exam.students.find((s) => s.id === studentId);
+  if (!student) return;
+
+  modalStudentId = student.id;
+  modalAnswersDraft = Array.from({ length: exam.numQuestions }, (_, i) => student.answers?.[i] || '');
+  modalZoom = 1.0;
+  modalShowOverlay = true;
+
+  els.studentModalTitle.textContent = `Inspeksi & Edit — ${student.name}`;
+  els.studentModalSubtitle.textContent = `${exam.subject} • ${exam.title} (KKM ${exam.kkm})`;
+  els.modalStudentAbsen.value = student.absen || 1;
+  els.modalStudentName.value = student.name || '';
+  els.btnToggleOverlay.textContent = 'Sembunyikan Overlay';
+  els.btnZoomReset.textContent = '100%';
+
+  const cached = scanRuntimeCache.get(student.id);
+  els.modalScanSource.textContent = student.sourceFile
+    ? `Sumber: ${student.sourceFile} (Hal. ${student.sourcePage})`
+    : 'Sumber: Input Manual';
+
+  els.modalStudentCanvas.hidden = !cached;
+  els.modalNoImage.hidden = Boolean(cached);
+
+  renderModalCanvas();
+  renderModalAnswersAndScore();
+  els.studentModal.hidden = false;
+}
+
+function closeStudentModal() {
+  els.studentModal.hidden = true;
+  modalStudentId = null;
+}
+
+function renderModalCanvas() {
+  const exam = getActiveExam();
+  const cached = scanRuntimeCache.get(modalStudentId);
+  if (!exam || !cached) return;
+
+  const src = cached.canvas;
+  const baseScale = Math.min(1, 620 / src.width);
+  const scale = baseScale * modalZoom;
+  const outW = Math.round(src.width * scale);
+  const outH = Math.round(src.height * scale);
+
+  const canvas = els.modalStudentCanvas;
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(src, 0, 0, outW, outH);
+
+  drawVerificationOverlay(ctx, cached.scanResult, {
+    answerKey: exam.answerKey,
+    overrideAnswers: modalAnswersDraft,
+    showOverlay: modalShowOverlay,
+    mode: exam.scanMode,
+    manualCalibration: exam.manualCalibration,
+    scaleX: scale,
+    scaleY: scale,
+  });
+}
+
+function renderModalAnswersAndScore() {
+  const exam = getActiveExam();
+  if (!exam) return;
+
+  const g = gradeAnswers(modalAnswersDraft, exam.answerKey, exam.numQuestions);
+  const isPass = g.score >= exam.kkm;
+
+  els.modalLiveScore.innerHTML = `
+    <div class="live-stat-item"><span>Benar</span><strong style="color:var(--success)">${g.correct}</strong></div>
+    <div class="live-stat-item"><span>Salah</span><strong style="color:var(--danger)">${g.wrong}</strong></div>
+    <div class="live-stat-item"><span>Ksg / Gnd</span><strong>${g.blank} / ${g.multiple}</strong></div>
+    <div class="live-stat-item"><span>Nilai</span><strong style="color:${isPass ? 'var(--success)' : 'var(--danger)'}">${g.score.toFixed(1)}</strong></div>
+  `;
+
+  els.modalAnswersList.innerHTML = modalAnswersDraft
+    .map((ans, idx) => {
+      const qNum = idx + 1;
+      const key = exam.answerKey[idx] || '';
+      let rowCls = '';
+      if (ans === 'MULTI') rowCls = 'is-doubt';
+      else if (ans && key) rowCls = ans === key ? 'is-correct' : 'is-wrong';
+
+      const optBtns = OPTIONS.map((opt) => {
+        let btnCls = 'opt-box sm';
+        if (ans === opt) {
+          btnCls += ' selected';
+          if (key) {
+            btnCls += opt === key ? ' correct-pick' : ' wrong-pick';
+          }
+        }
+        return `<button type="button" class="${btnCls}" data-modal-qidx="${idx}" data-modal-opt="${opt}">${opt}</button>`;
+      }).join('');
+
+      return `
+        <div class="student-ans-row ${rowCls}">
+          <div class="ans-meta">
+            <span class="key-num">${String(qNum).padStart(2, '0')}.</span>
+            <span class="ans-key-chip" title="Kunci Jawaban">Kunci: ${key || '-'}</span>
+            ${ans === 'MULTI' ? '<span class="ans-flag">GANDA!</span>' : ''}
+          </div>
+          <div class="opt-boxes">${optBtns}</div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function handleSaveStudentModal() {
+  const exam = getActiveExam();
+  if (!exam || !modalStudentId) return;
+  const student = exam.students.find((s) => s.id === modalStudentId);
+  if (!student) return;
+
+  const newAbsen = Math.max(1, Math.min(MAX_STUDENTS, Number(els.modalStudentAbsen.value) || 1));
+  const newName = els.modalStudentName.value.trim() || `Siswa ${String(newAbsen).padStart(2, '0')}`;
+
+  student.absen = newAbsen;
+  student.name = newName;
+  student.answers = [...modalAnswersDraft];
+  student.editedManually = true;
+  Object.assign(student, gradeAnswers(student.answers, exam.answerKey, exam.numQuestions));
+
+  persist();
+  closeStudentModal();
+  renderAll();
+  showToast(`Data & jawaban "${student.name}" berhasil disimpan.`, 'success');
+}
+
+// ============================================================================
+// Master Render & Event Wiring
+// ============================================================================
+
+function renderAll() {
+  renderContextBar();
+  renderSavedExamsList();
+  if (currentTab === 'scan') {
+    syncScanSettingsUI();
+    renderScanPreview();
+  }
+  if (currentTab === 'results') {
+    renderResultsTab();
+  }
+}
+
+function bindEvents() {
+  // Top navigation tabs
+  els.tabBtns.forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  // Backup Export / Import JSON
+  els.btnBackupExport.addEventListener('click', () => {
+    const blob = exportStateAsJsonBlob(appState);
+    triggerBlobDownload(blob, `Backup_KoreksiLJK_${todayISO()}.json`);
+    showToast('File backup JSON berhasil diunduh.', 'success');
+  });
+
+  els.inputBackupImport.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const data = JSON.parse(text);
+      if (!data || !Array.isArray(data.exams) || data.exams.length === 0) {
+        throw new Error('Format file backup JSON tidak valid.');
+      }
+      appState = {
+        exams: data.exams.map((ex) => {
+          const copy = {
+            ...ex,
+            numQuestions: Math.max(1, Math.min(50, Number(ex.numQuestions) || 20)),
+            students: Array.isArray(ex.students) ? ex.students.slice(0, MAX_STUDENTS) : [],
+          };
+          regradeExamStudents(copy);
+          return copy;
+        }),
+        activeExamId: data.activeExamId || data.exams[0].id,
+      };
+      scanRuntimeCache.clear();
+      persist();
+      loadExamIntoForm(getActiveExam(), true);
+      renderAll();
+      showToast(`Berhasil mengimpor ${appState.exams.length} paket ujian dari backup.`, 'success');
+    } catch (err) {
+      showToast(err.message || 'Gagal membaca file backup JSON.', 'error');
+    }
+  });
+
+  // Saved exams list click (select / edit / delete)
+  els.savedExamsList.addEventListener('click', (e) => {
+    const actionBtn = e.target.closest('button[data-action]');
+    if (actionBtn) {
+      e.stopPropagation();
+      const id = actionBtn.dataset.id;
+      const action = actionBtn.dataset.action;
+      if (action === 'edit-exam') {
+        const exam = appState.exams.find((x) => x.id === id);
+        if (exam) {
+          appState.activeExamId = exam.id;
+          persist();
+          loadExamIntoForm(exam, true);
+          renderAll();
+          els.fieldExamTitle.focus();
+        }
+      } else if (action === 'delete-exam') {
+        handleDeleteExam(id);
+      }
+      return;
+    }
+
+    const card = e.target.closest('.exam-item[data-exam-id]');
+    if (card) {
+      const exam = appState.exams.find((x) => x.id === card.dataset.examId);
+      if (exam) {
+        appState.activeExamId = exam.id;
+        previewPageIdx = 0;
+        persist();
+        loadExamIntoForm(exam, true);
+        renderAll();
+      }
+    }
+  });
+
+  // New exam button & cancel edit
+  els.btnNewExam.addEventListener('click', () => {
+    loadExamIntoForm(null, false);
+    els.fieldExamTitle.focus();
+  });
+
+  els.btnCancelEdit.addEventListener('click', () => {
+    const active = getActiveExam();
+    if (active) loadExamIntoForm(active, true);
+  });
+
+  // Exam form submission
+  els.examForm.addEventListener('submit', handleExamFormSubmit);
+
+  // Question count input & quick pills
+  els.fieldNumQuestions.addEventListener('change', () => {
+    resizeKeyDraft(els.fieldNumQuestions.value);
+  });
+
+  els.quickPills.forEach((btn) => {
+    btn.addEventListener('click', () => resizeKeyDraft(btn.dataset.qcount));
+  });
+
+  // Interactive Answer Key grid clicks
+  els.answerKeyGrid.addEventListener('click', (e) => {
+    const btn = e.target.closest('.opt-box[data-qidx]');
+    if (!btn) return;
+    const idx = Number(btn.dataset.qidx);
+    const opt = btn.dataset.opt;
+    editorKeyDraft[idx] = editorKeyDraft[idx] === opt ? '' : opt;
+    renderAnswerKeyGrid();
+  });
+
+  // Quick paste answer key parser
+  els.btnApplyQuickKey.addEventListener('click', () => {
+    const raw = els.inputQuickKey.value.toUpperCase();
+    const letters = raw.match(/[A-E]/g) || [];
+    if (letters.length === 0) {
+      showToast('Tidak ditemukan huruf A sampai E pada teks yang ditempel.', 'warning');
+      return;
+    }
+    for (let i = 0; i < editorKeyDraft.length && i < letters.length; i++) {
+      editorKeyDraft[i] = letters[i];
+    }
+    renderAnswerKeyGrid();
+    showToast(`${Math.min(editorKeyDraft.length, letters.length)} kunci jawaban berhasil diterapkan!`, 'success');
+  });
+
+  els.btnKeyRandom.addEventListener('click', () => {
+    editorKeyDraft = editorKeyDraft.map(() => OPTIONS[Math.floor(Math.random() * OPTIONS.length)]);
+    renderAnswerKeyGrid();
+    showToast('Kunci contoh acak (A–E) telah diisi.', 'info');
+  });
+
+  els.btnKeyClear.addEventListener('click', () => {
+    editorKeyDraft = editorKeyDraft.map(() => '');
+    renderAnswerKeyGrid();
+  });
+
+  // Download printable LJK PDF
+  els.btnDownloadLjk.addEventListener('click', async () => {
+    const active = getActiveExam();
+    const previewExam = {
+      title: els.fieldExamTitle.value.trim() || active?.title || 'Ujian Pilihan Ganda',
+      teacher: els.fieldTeacher.value.trim() || active?.teacher || '-',
+      subject: els.fieldSubject.value.trim() || active?.subject || 'Umum',
+      className: els.fieldClass.value.trim() || active?.className || '',
+      date: els.fieldDate.value || active?.date || todayISO(),
+      numQuestions: Math.max(1, Math.min(50, Number(els.fieldNumQuestions.value) || active?.numQuestions || 20)),
+    };
+    const origHtml = els.btnDownloadLjk.innerHTML;
+    els.btnDownloadLjk.disabled = true;
+    els.btnDownloadLjk.textContent = 'Menyiapkan PDF...';
+    try {
+      const fileName = await downloadPrintableLJK(previewExam);
+      showToast(`Template LJK siap cetak diunduh: ${fileName}`, 'success');
+    } catch (err) {
+      showToast(err.message || 'Gagal membuat PDF template LJK.', 'error');
+    } finally {
+      els.btnDownloadLjk.disabled = false;
+      els.btnDownloadLjk.innerHTML = origHtml;
+    }
+  });
+
+  els.btnGotoScan.addEventListener('click', () => switchTab('scan'));
+
+  // TAB 2: Dropzone & PDF Upload
+  els.dropzone.addEventListener('click', (e) => {
+    if (e.target.closest('#btn-generate-demo-pdf')) return;
+    els.inputPdfFiles.click();
+  });
+
+  els.dropzone.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      els.inputPdfFiles.click();
+    }
+  });
+
+  els.dropzone.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    els.dropzone.classList.add('dragover');
+  });
+
+  els.dropzone.addEventListener('dragleave', () => {
+    els.dropzone.classList.remove('dragover');
+  });
+
+  els.dropzone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    els.dropzone.classList.remove('dragover');
+    if (e.dataTransfer?.files?.length) {
+      processPdfFiles(e.dataTransfer.files);
+    }
+  });
+
+  els.inputPdfFiles.addEventListener('change', (e) => {
+    if (e.target.files?.length) {
+      processPdfFiles(e.target.files);
+    }
+    e.target.value = '';
+  });
+
+  // Demo simulated scanned PDF generator (tests real end-to-end PDF -> OMR pipeline!)
+  els.btnGenerateDemoPdf.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const exam = getActiveExam();
+    if (!exam) {
+      showToast('Simpan paket ujian terlebih dahulu.', 'warning');
+      return;
+    }
+    els.btnGenerateDemoPdf.disabled = true;
+    try {
+      setScanProgress(true, 'Membuat PDF scan simulasi (5 lembar siswa bertanda silang X)...', 8);
+      // Force auto mode since simulated scan uses our fiducial template
+      els.selectScanMode.value = 'auto';
+      exam.scanMode = 'auto';
+      syncScanSettingsUI();
+
+      const { file, specs } = await generateSimulatedScanPdf(exam, 5);
+      await processPdfFiles([file], specs);
+    } catch (err) {
+      setScanProgress(false);
+      showToast(err.message || 'Gagal membuat PDF simulasi.', 'error');
+    } finally {
+      els.btnGenerateDemoPdf.disabled = false;
+    }
+  });
+
+  // OMR Settings Controls
+  els.selectScanMode.addEventListener('change', () => {
+    const exam = getActiveExam();
+    if (!exam) return;
+    exam.scanMode = els.selectScanMode.value;
+    syncScanSettingsUI();
+    rescanLoadedPages(true);
+  });
+
+  els.rangeSensitivity.addEventListener('input', () => {
+    const val = Number(els.rangeSensitivity.value);
+    updateSensitivityLabel(val);
+    const exam = getActiveExam();
+    if (exam) {
+      exam.sensitivity = val;
+      rescanLoadedPages(true);
+    }
+  });
+
+  // Manual calibration inputs
+  const calInputs = [
+    els.calCols,
+    els.calTop,
+    els.calBottom,
+    els.calLeft,
+    els.calRight,
+    els.calColGap,
+    els.calBoxScale,
+  ];
+  calInputs.forEach((inp) => {
+    inp.addEventListener('change', () => {
+      const exam = getActiveExam();
+      if (!exam) return;
+      exam.manualCalibration = readManualCalFromInputs();
+      rescanLoadedPages(true);
+    });
+  });
+
+  els.btnResetCal.addEventListener('click', () => {
+    const exam = getActiveExam();
+    if (!exam) return;
+    exam.manualCalibration = getDefaultManualCalibration(exam.numQuestions);
+    syncScanSettingsUI();
+    rescanLoadedPages(true);
+  });
+
+  els.btnRescanAll.addEventListener('click', () => rescanLoadedPages(false));
+  els.btnGotoResults.addEventListener('click', () => switchTab('results'));
+
+  els.btnPrevPage.addEventListener('click', () => {
+    previewPageIdx = Math.max(0, previewPageIdx - 1);
+    renderScanPreview();
+  });
+  els.btnNextPage.addEventListener('click', () => {
+    const maxIdx = Math.max(0, getScannedStudentsOfActiveExam().length - 1);
+    previewPageIdx = Math.min(maxIdx, previewPageIdx + 1);
+    renderScanPreview();
+  });
+
+  setupCalibrationCanvasDrag();
+
+  // TAB 3: Results & Student CRUD
+  els.btnAddManualStudent.addEventListener('click', handleAddManualStudent);
+  els.btnClearStudents.addEventListener('click', handleClearAllStudents);
+
+  els.btnExportCsv.addEventListener('click', () => {
+    const exam = getActiveExam();
+    if (!exam || exam.students.length === 0) {
+      showToast('Belum ada data siswa untuk diekspor.', 'warning');
+      return;
+    }
+    const stats = computeClassStats(exam);
+    const fileName = downloadExcelCsv(exam, stats);
+    showToast(`Rekap Excel (CSV) diunduh: ${fileName}`, 'success');
+  });
+
+  els.btnExportReportPdf.addEventListener('click', async () => {
+    const exam = getActiveExam();
+    if (!exam || exam.students.length === 0) {
+      showToast('Belum ada data siswa untuk dibuat laporan PDF.', 'warning');
+      return;
+    }
+    els.btnExportReportPdf.disabled = true;
+    try {
+      const stats = computeClassStats(exam);
+      const fileName = await downloadGradeReportPdf(exam, exam.students, stats);
+      showToast(`Laporan Rekap PDF diunduh: ${fileName}`, 'success');
+    } catch (err) {
+      showToast(err.message || 'Gagal membuat laporan PDF.', 'error');
+    } finally {
+      els.btnExportReportPdf.disabled = false;
+    }
+  });
+
+  els.inputSearchStudent.addEventListener('input', renderResultsTab);
+  els.selectFilterStatus.addEventListener('change', renderResultsTab);
+  els.selectSortStudents.addEventListener('change', renderResultsTab);
+
+  els.studentsTbody.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-action]');
+    if (!btn) return;
+    const id = btn.dataset.id;
+    if (btn.dataset.action === 'edit-student') {
+      openStudentModal(id);
+    } else if (btn.dataset.action === 'delete-student') {
+      handleDeleteStudent(id);
+    }
+  });
+
+  // Student Edit Modal events
+  els.btnCloseStudentModal.addEventListener('click', closeStudentModal);
+  els.btnModalCancelStudent.addEventListener('click', closeStudentModal);
+  els.btnModalSaveStudent.addEventListener('click', handleSaveStudentModal);
+  els.btnModalDeleteStudent.addEventListener('click', () => {
+    if (modalStudentId) handleDeleteStudent(modalStudentId);
+  });
+
+  els.studentModal.addEventListener('click', (e) => {
+    if (e.target === els.studentModal) closeStudentModal();
+  });
+
+  els.btnToggleOverlay.addEventListener('click', () => {
+    modalShowOverlay = !modalShowOverlay;
+    els.btnToggleOverlay.textContent = modalShowOverlay ? 'Sembunyikan Overlay' : 'Tampilkan Overlay';
+    renderModalCanvas();
+  });
+
+  els.btnZoomIn.addEventListener('click', () => {
+    modalZoom = Math.min(2.2, Number((modalZoom + 0.2).toFixed(2)));
+    els.btnZoomReset.textContent = `${Math.round(modalZoom * 100)}%`;
+    renderModalCanvas();
+  });
+  els.btnZoomOut.addEventListener('click', () => {
+    modalZoom = Math.max(0.6, Number((modalZoom - 0.2).toFixed(2)));
+    els.btnZoomReset.textContent = `${Math.round(modalZoom * 100)}%`;
+    renderModalCanvas();
+  });
+  els.btnZoomReset.addEventListener('click', () => {
+    modalZoom = 1.0;
+    els.btnZoomReset.textContent = '100%';
+    renderModalCanvas();
+  });
+
+  els.modalAnswersList.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-modal-qidx]');
+    if (!btn) return;
+    const idx = Number(btn.dataset.modalQidx);
+    const opt = btn.dataset.modalOpt;
+    modalAnswersDraft[idx] = modalAnswersDraft[idx] === opt ? '' : opt;
+    renderModalAnswersAndScore();
+    renderModalCanvas();
+  });
+
+  // Confirm Modal events
+  els.btnConfirmClose.addEventListener('click', () => closeConfirm(false));
+  els.btnConfirmCancel.addEventListener('click', () => closeConfirm(false));
+  els.btnConfirmOk.addEventListener('click', () => closeConfirm(true));
+  els.confirmModal.addEventListener('click', (e) => {
+    if (e.target === els.confirmModal) closeConfirm(false);
+  });
+
+  // Escape key closes active modal
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (!els.confirmModal.hidden) closeConfirm(false);
+      else if (!els.studentModal.hidden) closeStudentModal();
+    }
+  });
+}
+
+// ============================================================================
+// App Initialization
+// ============================================================================
+
+function init() {
+  bindEvents();
+  const active = getActiveExam();
+  if (active) {
+    loadExamIntoForm(active, true);
+  } else {
+    loadExamIntoForm(null, false);
+  }
+  renderAll();
+}
+
+init();
