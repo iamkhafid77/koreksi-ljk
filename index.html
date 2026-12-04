@@ -12,7 +12,66 @@
   <link rel="stylesheet" href="css/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <!-- ================= GOOGLE LOGIN GATE ================= -->
+  <section class="auth-screen" id="auth-screen" aria-label="Halaman Masuk TeKo Teman Koreksi">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <img src="assets/teko-logo.png" alt="TeKo — Teman Koreksi" class="auth-logo-img" />
+      </div>
+
+      <h1 class="auth-title">Masuk dengan Akun Google</h1>
+      <p class="auth-subtitle">
+        Koreksi cepat lembar jawaban pilihan ganda (A–E) hasil scan PDF bertanda silang (✕) hingga 36 siswa per kelas.
+      </p>
+
+      <ul class="auth-features">
+        <li>
+          <span class="auth-check" aria-hidden="true">✓</span>
+          <span>Deteksi tanda silang (✕) otomatis &amp; kalibrasi LJK fleksibel</span>
+        </li>
+        <li>
+          <span class="auth-check" aria-hidden="true">✓</span>
+          <span>Kelola kunci jawaban, nama guru, mapel, edit &amp; hapus data</span>
+        </li>
+        <li>
+          <span class="auth-check" aria-hidden="true">✓</span>
+          <span>Data ujian tersimpan terpisah per akun Google Anda</span>
+        </li>
+      </ul>
+
+      <!-- Checking Session Loader -->
+      <div class="auth-loading" id="auth-loading">
+        <div class="spinner" aria-hidden="true"></div>
+        <span id="auth-loading-text">Memeriksa sesi login Google...</span>
+      </div>
+
+      <!-- Official Google Sign-In Button Mount -->
+      <div class="auth-signin-wrap" id="auth-signin-wrap" hidden>
+        <div id="google-signin-button" class="google-btn-slot"></div>
+        <p class="auth-hint">Mendukung semua akun Google, termasuk <strong>@gmail.com</strong> &amp; <strong>@belajar.id</strong>.</p>
+      </div>
+
+      <!-- Error Alert -->
+      <div class="auth-alert auth-alert-error" id="auth-error-box" hidden role="alert"></div>
+
+      <!-- Setup Notice (shown automatically only if GOOGLE_CLIENT_ID is not yet configured in Vercel) -->
+      <div class="auth-setup-notice" id="auth-setup-notice" hidden>
+        <div class="auth-setup-head">Konfigurasi Google Client ID Diperlukan</div>
+        <p>Agar tombol <strong>Masuk dengan Google</strong> aktif di situs ini, tambahkan Environment Variable di Vercel:</p>
+        <ol>
+          <li>Buka <strong>Google Cloud Console → APIs &amp; Services → Credentials → Create OAuth Client ID (Web application)</strong>.</li>
+          <li>Masukkan <strong>Authorized JavaScript origins</strong>: <code id="auth-origin-code">https://temankoreksi.vercel.app</code></li>
+          <li>Salin <strong>Client ID</strong> ke <strong>Vercel Project Settings → Environment Variables</strong> dengan nama <code>GOOGLE_CLIENT_ID</code>, lalu <strong>Redeploy</strong>.</li>
+        </ol>
+      </div>
+
+      <div class="auth-footer-note">
+        Privasi terjaga • File PDF scan siswa diproses langsung di browser Anda
+      </div>
+    </div>
+  </section>
+
+  <div class="app-shell" id="app-shell" hidden>
     <!-- Top Header -->
     <header class="topbar">
       <div class="topbar-inner">
@@ -51,6 +110,17 @@
             <span class="hide-sm">Impor</span>
             <input type="file" id="input-backup-import" accept=".json,application/json" hidden />
           </label>
+          <div class="user-profile-chip" id="user-profile-chip" hidden>
+            <img id="user-avatar-img" class="user-avatar" alt="Foto profil Google" hidden referrerpolicy="no-referrer" />
+            <span id="user-avatar-fallback" class="user-avatar user-avatar-fallback" aria-hidden="true">G</span>
+            <div class="user-profile-meta hide-sm">
+              <span class="user-profile-name" id="user-profile-name">Guru</span>
+              <span class="user-profile-email" id="user-profile-email">guru@gmail.com</span>
+            </div>
+            <button type="button" class="btn btn-ghost btn-xs text-danger" id="btn-logout" title="Keluar dari akun Google">
+              Keluar
+            </button>
+          </div>
         </div>
       </div>
     </header>

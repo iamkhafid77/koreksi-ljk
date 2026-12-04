@@ -146,7 +146,7 @@ export function computeItemAnalysis(exam) {
 /**
  * Create a helpful initial starter exam package so the user can explore right away.
  */
-function createStarterExam() {
+function createStarterExam(defaultTeacherName = '') {
   const sampleKey = [
     'A', 'C', 'B', 'D', 'E',
     'B', 'A', 'D', 'C', 'E',
@@ -156,7 +156,7 @@ function createStarterExam() {
   return {
     id: generateId('exam'),
     title: 'Penilaian Tengah Semester (Contoh)',
-    teacher: 'Budi Santoso, S.Pd.',
+    teacher: defaultTeacherName || 'Budi Santoso, S.Pd.',
     subject: 'Matematika Wajib',
     className: 'XI IPA 1',
     date: todayISO(),
@@ -172,13 +172,27 @@ function createStarterExam() {
   };
 }
 
-export function loadState() {
+function getStorageKeyForUser(userSub) {
+  if (!userSub) return STORAGE_KEY;
+  const safeSub = String(userSub).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  return `teko_user_${safeSub}_v1`;
+}
+
+export function loadState(user = null) {
+  const userKey = getStorageKeyForUser(user?.sub);
   try {
-    const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
+    let raw = localStorage.getItem(userKey);
+    let migratedFromLegacy = false;
+    if (!raw && user?.sub) {
+      raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (raw) migratedFromLegacy = true;
+    } else if (!raw) {
+      raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
+    }
+
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.exams) && parsed.exams.length > 0) {
-        // Ensure every exam has valid structure & caps students at MAX_STUDENTS
         for (const exam of parsed.exams) {
           exam.numQuestions = Math.max(1, Math.min(50, Number(exam.numQuestions) || 20));
           exam.kkm = Math.max(0, Math.min(100, Number(exam.kkm ?? 75)));
@@ -191,17 +205,23 @@ export function loadState() {
           regradeExamStudents(exam);
         }
         const activeExists = parsed.exams.some((e) => e.id === parsed.activeExamId);
-        return {
+        const loaded = {
           exams: parsed.exams,
           activeExamId: activeExists ? parsed.activeExamId : parsed.exams[0].id,
         };
+        if (migratedFromLegacy) {
+          localStorage.setItem(userKey, JSON.stringify(loaded));
+          localStorage.removeItem(STORAGE_KEY);
+          localStorage.removeItem(LEGACY_STORAGE_KEY);
+        }
+        return loaded;
       }
     }
   } catch (err) {
     console.warn('Gagal membaca localStorage, menggunakan data awal:', err);
   }
 
-  const starter = createStarterExam();
+  const starter = createStarterExam(user?.name || '');
   return {
     exams: [starter],
     activeExamId: starter.id,
@@ -209,10 +229,11 @@ export function loadState() {
 }
 
 /**
- * Persist exams metadata & student answers to localStorage.
- * Heavy scan canvas objects stay in runtime memory (`scanImageCache`) so localStorage stays lean and reliable.
+ * Persist exams metadata & student answers to localStorage (scoped per Google user).
+ * Heavy scan canvas objects stay in runtime memory (`scanRuntimeCache`) so localStorage stays lean and reliable.
  */
-export function saveState(state) {
+export function saveState(state, user = null) {
+  const userKey = getStorageKeyForUser(user?.sub);
   try {
     const cleanState = {
       activeExamId: state.activeExamId,
@@ -234,7 +255,7 @@ export function saveState(state) {
         })),
       })),
     };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(cleanState));
+    localStorage.setItem(userKey, JSON.stringify(cleanState));
     return true;
   } catch (err) {
     console.error('Gagal menyimpan state ke localStorage:', err);

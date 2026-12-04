@@ -70,6 +70,253 @@ button, input, select, textarea {
 }
 
 /* ==========================================================================
+   Google Login Gate & User Profile Chip
+   ========================================================================== */
+
+.auth-screen {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 1.5rem 1rem;
+  background:
+    radial-gradient(circle at 12% 15%, rgba(82, 168, 224, 0.16), transparent 42%),
+    radial-gradient(circle at 88% 85%, rgba(242, 140, 40, 0.14), transparent 42%),
+    linear-gradient(160deg, #f4f7fb 0%, #eaf2fa 100%);
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 450px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 2rem 1.85rem 1.6rem;
+  box-shadow: 0 20px 50px rgba(19, 59, 92, 0.12);
+  text-align: center;
+}
+
+.auth-brand {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 1.15rem;
+}
+
+.auth-logo-img {
+  height: 76px;
+  width: auto;
+  display: block;
+  object-fit: contain;
+}
+
+.auth-title {
+  margin: 0;
+  font-size: 1.32rem;
+  font-weight: 800;
+  color: var(--primary);
+  letter-spacing: -0.02em;
+}
+
+.auth-subtitle {
+  margin: 0.45rem 0 1.25rem;
+  font-size: 0.86rem;
+  color: var(--text-secondary);
+}
+
+.auth-features {
+  list-style: none;
+  margin: 0 0 1.45rem;
+  padding: 0.85rem 1rem;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.auth-features li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+}
+
+.auth-check {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(242, 140, 40, 0.16);
+  color: var(--accent-orange);
+  font-weight: 800;
+  font-size: 0.72rem;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.auth-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+  padding: 0.85rem;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.spinner {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 2.5px solid var(--border-strong);
+  border-top-color: var(--primary);
+  animation: spin 0.75s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.auth-signin-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.google-btn-slot {
+  min-height: 44px;
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+.auth-hint {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.auth-alert {
+  margin-top: 0.9rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: 10px;
+  font-size: 0.8rem;
+  text-align: left;
+}
+
+.auth-alert-error {
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+  color: var(--danger);
+}
+
+.auth-setup-notice {
+  margin-top: 1rem;
+  padding: 0.9rem 1rem;
+  border-radius: 12px;
+  background: var(--warning-soft);
+  border: 1px solid var(--warning-border);
+  text-align: left;
+  font-size: 0.78rem;
+  color: #78350f;
+}
+
+.auth-setup-head {
+  font-weight: 800;
+  font-size: 0.84rem;
+  color: #92400e;
+  margin-bottom: 0.35rem;
+}
+
+.auth-setup-notice p {
+  margin: 0 0 0.45rem;
+}
+
+.auth-setup-notice ol {
+  margin: 0;
+  padding-left: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.auth-setup-notice code {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  background: rgba(255, 255, 255, 0.8);
+  padding: 0.08rem 0.3rem;
+  border-radius: 4px;
+  color: var(--primary);
+  word-break: break-all;
+}
+
+.auth-footer-note {
+  margin-top: 1.35rem;
+  padding-top: 0.95rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+/* User Profile Chip in Topbar */
+.user-profile-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.22rem 0.35rem 0.22rem 0.3rem;
+  margin-left: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-subtle);
+}
+
+.user-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1.5px solid var(--primary-border);
+}
+
+.user-avatar-fallback {
+  display: inline-grid;
+  place-items: center;
+  background: var(--primary);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.user-profile-meta {
+  display: flex;
+  flex-direction: column;
+  max-width: 145px;
+  line-height: 1.15;
+}
+
+.user-profile-name {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.user-profile-email {
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ==========================================================================
    Layout Shell & Topbar
    ========================================================================== */
 

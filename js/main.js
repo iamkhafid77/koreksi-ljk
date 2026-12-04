@@ -34,13 +34,22 @@ import {
   downloadExcelCsv,
   triggerBlobDownload,
 } from './export-service.js';
+import {
+  fetchSessionUser,
+  fetchAuthConfig,
+  mountGoogleSignInButton,
+  logoutGoogleSession,
+  getUserInitials,
+} from './auth.js';
 
 // ============================================================================
 // Application Runtime State
 // ============================================================================
 
-let appState = loadState();
+let currentUser = null;
+let appState = { exams: [], activeExamId: null };
 let currentTab = 'setup';
+let eventsBound = false;
 
 // Editor working copy for answer key grid before pressing Save
 let editorKeyDraft = [];
@@ -72,6 +81,23 @@ let confirmResolve = null;
 const $ = (id) => document.getElementById(id);
 
 const els = {
+  // Auth Gate & User Profile
+  authScreen: $('auth-screen'),
+  appShell: $('app-shell'),
+  authLoading: $('auth-loading'),
+  authLoadingText: $('auth-loading-text'),
+  authSigninWrap: $('auth-signin-wrap'),
+  googleSigninButton: $('google-signin-button'),
+  authErrorBox: $('auth-error-box'),
+  authSetupNotice: $('auth-setup-notice'),
+  authOriginCode: $('auth-origin-code'),
+  userProfileChip: $('user-profile-chip'),
+  userAvatarImg: $('user-avatar-img'),
+  userAvatarFallback: $('user-avatar-fallback'),
+  userProfileName: $('user-profile-name'),
+  userProfileEmail: $('user-profile-email'),
+  btnLogout: $('btn-logout'),
+
   // Tabs & Context
   tabBtns: document.querySelectorAll('.step-tab'),
   tabPanels: {
@@ -213,7 +239,7 @@ function getActiveExam() {
 }
 
 function persist() {
-  saveState(appState);
+  saveState(appState, currentUser);
 }
 
 function escapeHtml(str) {
@@ -374,7 +400,7 @@ function loadExamIntoForm(exam, isEditMode = true) {
     `;
     els.fieldExamId.value = '';
     els.fieldExamTitle.value = '';
-    els.fieldTeacher.value = '';
+    els.fieldTeacher.value = currentUser?.name || '';
     els.fieldSubject.value = '';
     els.fieldClass.value = '';
     els.fieldDate.value = todayISO();
@@ -1325,6 +1351,9 @@ function bindEvents() {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
 
+  // Logout Google
+  els.btnLogout.addEventListener('click', handleLogout);
+
   // Backup Export / Import JSON
   els.btnBackupExport.addEventListener('click', () => {
     const blob = exportStateAsJsonBlob(appState);
@@ -1719,18 +1748,153 @@ function bindEvents() {
 }
 
 // ============================================================================
-// App Initialization
+// Authentication Gate & App Initialization
 // ============================================================================
 
-function init() {
-  bindEvents();
+function showAuthError(msg) {
+  if (!msg) {
+    els.authErrorBox.hidden = true;
+    els.authErrorBox.textContent = '';
+    return;
+  }
+  els.authErrorBox.textContent = msg;
+  els.authErrorBox.hidden = false;
+}
+
+function renderUserProfileHeader(user) {
+  if (!user) {
+    els.userProfileChip.hidden = true;
+    return;
+  }
+  els.userProfileChip.hidden = false;
+  els.userProfileName.textContent = user.name || 'Guru';
+  els.userProfileEmail.textContent = user.email || '';
+  els.userProfileChip.title = `${user.name || ''} (${user.email || ''})`;
+
+  const initials = getUserInitials(user.name, user.email);
+  els.userAvatarFallback.textContent = initials;
+
+  if (user.picture) {
+    els.userAvatarImg.src = user.picture;
+    els.userAvatarImg.hidden = false;
+    els.userAvatarFallback.hidden = true;
+    els.userAvatarImg.onerror = () => {
+      els.userAvatarImg.hidden = true;
+      els.userAvatarFallback.hidden = false;
+    };
+  } else {
+    els.userAvatarImg.hidden = true;
+    els.userAvatarFallback.hidden = false;
+  }
+}
+
+function enterAuthenticatedApp(user) {
+  currentUser = user;
+  appState = loadState(user);
+  scanRuntimeCache.clear();
+  previewPageIdx = 0;
+
+  renderUserProfileHeader(user);
+  els.authScreen.hidden = true;
+  els.appShell.hidden = false;
+
   const active = getActiveExam();
   if (active) {
     loadExamIntoForm(active, true);
   } else {
     loadExamIntoForm(null, false);
   }
+  switchTab('setup');
   renderAll();
+  showToast(`Selamat datang, ${user.name}!`, 'success');
+}
+
+async function showLoginGate() {
+  currentUser = null;
+  scanRuntimeCache.clear();
+  closeStudentModal();
+  els.appShell.hidden = true;
+  els.authScreen.hidden = false;
+  els.userProfileChip.hidden = true;
+  els.authSigninWrap.hidden = true;
+  els.authSetupNotice.hidden = true;
+  showAuthError('');
+  els.authLoadingText.textContent = 'Menyiapkan tombol Login Google...';
+  els.authLoading.hidden = false;
+
+  if (els.authOriginCode) {
+    els.authOriginCode.textContent = window.location.origin;
+  }
+
+  const config = await fetchAuthConfig();
+  if (!config.configured) {
+    els.authLoading.hidden = true;
+    els.authSetupNotice.hidden = false;
+    if (!config.apiAvailable) {
+      showAuthError(
+        'Server API autentikasi (/api/auth/config) belum aktif di lingkungan lokal ini. Jalankan melalui Vercel (https://temankoreksi.vercel.app) dengan GOOGLE_CLIENT_ID terpasang.'
+      );
+    }
+    return;
+  }
+
+  try {
+    els.authLoading.hidden = true;
+    els.authSigninWrap.hidden = false;
+    await mountGoogleSignInButton({
+      clientId: config.clientId,
+      containerEl: els.googleSigninButton,
+      onBusyChange: (busy) => {
+        els.authLoadingText.textContent = 'Memverifikasi akun Google Anda...';
+        els.authLoading.hidden = !busy;
+        els.authSigninWrap.hidden = busy;
+      },
+      onSuccess: (user) => {
+        showAuthError('');
+        enterAuthenticatedApp(user);
+      },
+      onError: (msg) => {
+        showAuthError(msg);
+      },
+    });
+  } catch (err) {
+    els.authLoading.hidden = true;
+    els.authSigninWrap.hidden = true;
+    showAuthError(err?.message || 'Gagal menampilkan tombol Login Google.');
+  }
+}
+
+async function handleLogout() {
+  const ok = await openConfirm({
+    title: 'Keluar dari Akun Google?',
+    message: `Anda akan keluar dari akun ${currentUser?.email || 'Google Anda'}. Data kunci jawaban dan nilai yang sudah disimpan tetap aman di browser ini.`,
+    okLabel: 'Keluar',
+    danger: false,
+  });
+  if (!ok) return;
+
+  await logoutGoogleSession();
+  await showLoginGate();
+}
+
+async function init() {
+  if (!eventsBound) {
+    bindEvents();
+    eventsBound = true;
+  }
+
+  els.appShell.hidden = true;
+  els.authScreen.hidden = false;
+  els.authLoading.hidden = false;
+  els.authLoadingText.textContent = 'Memeriksa sesi login Google...';
+
+  const session = await fetchSessionUser();
+  if (session.authenticated && session.user) {
+    enterAuthenticatedApp(session.user);
+    return;
+  }
+
+  await showLoginGate();
 }
 
 init();
