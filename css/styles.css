@@ -260,6 +260,14 @@ button, input, select, textarea {
   border-top: 1px solid var(--border);
   font-size: 0.74rem;
   color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.auth-credit strong,
+.footer-credit strong {
+  color: var(--primary);
 }
 
 /* User Profile Chip in Topbar */

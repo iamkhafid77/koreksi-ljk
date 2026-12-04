@@ -2,7 +2,8 @@
 
 Aplikasi web koreksi otomatis lembar jawaban pilihan ganda (LJK) yang di-scan dalam format **PDF**, dilengkapi **Login Google (OAuth 2.0)**, khusus mendeteksi jawaban bertanda **silang (`✕`) di dalam kotak** untuk pilihan **A sampai E**, dengan kapasitas hingga **36 siswa per paket ujian**.
 
-Live URL: https://temankoreksi.vercel.app
+Live URL: https://temankoreksi.vercel.app  
+Pembuat Aplikasi: **Omah Joglo Production - Jepara**
 
 ## Fitur Utama
 

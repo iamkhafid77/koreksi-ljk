@@ -631,6 +631,12 @@ export async function downloadGradeReportPdf(exam, students, stats) {
   doc.setFont('helvetica', 'bold');
   doc.text(String(exam.teacher || '______________________'), 132, y + 25);
 
+  // Subtle creator credit footer on last page
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(148, 163, 184);
+  doc.text('Dicetak melalui TeKo — Teman Koreksi • Omah Joglo Production - Jepara', 105, 290, { align: 'center' });
+
   const fileName = `Rekap_Nilai_TeKo_${sanitizeFileName(exam.subject)}_${sanitizeFileName(exam.className || 'kelas')}.pdf`;
   doc.save(fileName);
   return fileName;
