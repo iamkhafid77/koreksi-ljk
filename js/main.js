@@ -1,5 +1,5 @@
 /**
- * KoreksiLJK — Main Application Controller
+ * TeKo — Teman Koreksi | Main Application Controller
  * Coordinates Exam/Key CRUD, PDF Scanning (max 36 students), Interactive Calibration,
  * Student Inspection/Edit Modal, Delete actions, and Exports.
  */
@@ -1328,7 +1328,7 @@ function bindEvents() {
   // Backup Export / Import JSON
   els.btnBackupExport.addEventListener('click', () => {
     const blob = exportStateAsJsonBlob(appState);
-    triggerBlobDownload(blob, `Backup_KoreksiLJK_${todayISO()}.json`);
+    triggerBlobDownload(blob, `Backup_TeKo_${todayISO()}.json`);
     showToast('File backup JSON berhasil diunduh.', 'success');
   });
 

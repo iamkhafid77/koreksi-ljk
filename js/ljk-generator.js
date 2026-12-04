@@ -216,7 +216,7 @@ function renderLjkIntoJsPdf(doc, exam) {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.2);
   doc.setTextColor(148, 163, 184);
-  doc.text('Jangan mencoret kotak hitam di 4 sudut kertas • KoreksiLJK Auto-OMR', 105, 285.5, { align: 'center' });
+  doc.text('Jangan mencoret kotak hitam di 4 sudut kertas • TeKo — Teman Koreksi Auto-OMR', 105, 285.5, { align: 'center' });
 }
 
 /**
@@ -226,7 +226,7 @@ export async function downloadPrintableLJK(exam) {
   const JsPDF = await loadJsPDF();
   const doc = new JsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   renderLjkIntoJsPdf(doc, exam);
-  const fileName = `Template_LJK_${sanitizeFileName(exam.subject)}_${exam.numQuestions}soal.pdf`;
+  const fileName = `Template_LJK_TeKo_${sanitizeFileName(exam.subject)}_${exam.numQuestions}soal.pdf`;
   doc.save(fileName);
   return fileName;
 }
@@ -514,16 +514,16 @@ export async function downloadGradeReportPdf(exam, students, stats) {
   // Title Header
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
-  doc.setTextColor(15, 23, 42);
-  doc.text('LAPORAN REKAP HASIL KOREKSI PILIHAN GANDA', 105, 18, { align: 'center' });
+  doc.setTextColor(19, 59, 92);
+  doc.text('TeKo — Teman Koreksi | REKAP HASIL PILIHAN GANDA', 105, 18, { align: 'center' });
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10);
   doc.setTextColor(71, 85, 105);
   doc.text(String(exam.title || 'Ujian Pilihan Ganda'), 105, 24, { align: 'center' });
 
-  doc.setDrawColor(29, 78, 216);
-  doc.setLineWidth(0.7);
+  doc.setDrawColor(242, 140, 40);
+  doc.setLineWidth(0.75);
   doc.line(15, 27.5, 195, 27.5);
 
   // Metadata Box
@@ -631,7 +631,7 @@ export async function downloadGradeReportPdf(exam, students, stats) {
   doc.setFont('helvetica', 'bold');
   doc.text(String(exam.teacher || '______________________'), 132, y + 25);
 
-  const fileName = `Rekap_Nilai_${sanitizeFileName(exam.subject)}_${sanitizeFileName(exam.className || 'kelas')}.pdf`;
+  const fileName = `Rekap_Nilai_TeKo_${sanitizeFileName(exam.subject)}_${sanitizeFileName(exam.className || 'kelas')}.pdf`;
   doc.save(fileName);
   return fileName;
 }

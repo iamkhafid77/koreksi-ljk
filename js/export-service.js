@@ -39,7 +39,7 @@ export function downloadExcelCsv(exam, stats) {
   const lines = [];
 
   // Metadata header rows
-  lines.push(['REKAP HASIL KOREKSI PILIHAN GANDA (KoreksiLJK)'].map(csvCell).join(','));
+  lines.push(['REKAP HASIL KOREKSI PILIHAN GANDA (TeKo - Teman Koreksi)'].map(csvCell).join(','));
   lines.push(['Nama Ujian', exam.title || '-'].map(csvCell).join(','));
   lines.push(['Nama Guru', exam.teacher || '-'].map(csvCell).join(','));
   lines.push(['Mata Pelajaran', exam.subject || '-'].map(csvCell).join(','));
@@ -105,7 +105,7 @@ export function downloadExcelCsv(exam, stats) {
   // Prepend UTF-8 BOM so Microsoft Excel detects UTF-8 encoding automatically
   const csvContent = '\uFEFF' + lines.join('\r\n');
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-  const fileName = `Rekap_Nilai_${sanitizeFileName(exam.subject)}_${sanitizeFileName(exam.className || 'kelas')}.csv`;
+  const fileName = `Rekap_Nilai_TeKo_${sanitizeFileName(exam.subject)}_${sanitizeFileName(exam.className || 'kelas')}.csv`;
   triggerBlobDownload(blob, fileName);
   return fileName;
 }

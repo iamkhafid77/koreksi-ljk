@@ -1,10 +1,11 @@
 /**
- * Persistent LocalStorage State & Grading Math for KoreksiLJK
+ * Persistent LocalStorage State & Grading Math for TeKo — Teman Koreksi
  */
 
 import { MAX_STUDENTS, OPTIONS, getDefaultManualCalibration } from './template-spec.js';
 
-const STORAGE_KEY = 'koreksiljk_state_v1';
+const STORAGE_KEY = 'teko_teman_koreksi_v1';
+const LEGACY_STORAGE_KEY = 'koreksiljk_state_v1';
 
 export function generateId(prefix = 'id') {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -173,7 +174,7 @@ function createStarterExam() {
 
 export function loadState() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.exams) && parsed.exams.length > 0) {
@@ -243,7 +244,7 @@ export function saveState(state) {
 
 export function exportStateAsJsonBlob(state) {
   const payload = {
-    app: 'KoreksiLJK',
+    app: 'TeKo - Teman Koreksi',
     version: 1,
     exportedAt: new Date().toISOString(),
     activeExamId: state.activeExamId,
