@@ -7,13 +7,20 @@
 import {
   MAX_STUDENTS,
   OPTIONS,
+  BUILTIN_CALIBRATION_PRESETS,
   getDefaultManualCalibration,
+  normalizeManualCalibration,
+  cornersToBoundsPct,
 } from './template-spec.js';
 import {
   scanPageCanvas,
+  autoDetectTabularGrid,
   drawVerificationOverlay,
 } from './omr-engine.js';
-import { renderPdfFilesToCanvases } from './pdf-service.js';
+import {
+  renderPdfFilesToCanvases,
+  isSupportedScanFile,
+} from './pdf-service.js';
 import {
   downloadPrintableLJK,
   generateSimulatedScanPdf,
@@ -47,13 +54,21 @@ import {
 // ============================================================================
 
 let currentUser = null;
-let appState = { exams: [], activeExamId: null };
+let appState = { exams: [], activeExamId: null, customPresets: [] };
 let currentTab = 'setup';
 let eventsBound = false;
 
 // Editor working copy for answer key grid before pressing Save
 let editorKeyDraft = [];
 let editingExamId = null; // null when creating new, examId when editing existing
+const KEY_FORMAT_STORAGE_KEY = 'teko_key_rows_per_col';
+let keyRowsPerCol = (() => {
+  try {
+    return Number(localStorage.getItem(KEY_FORMAT_STORAGE_KEY)) === 5 ? 5 : 10;
+  } catch {
+    return 10;
+  }
+})();
 
 // In-memory cache of rendered scan canvases & OMR detection results per student ID
 // Map<studentId, { canvas: HTMLCanvasElement, scanResult: object }>
@@ -62,8 +77,11 @@ const scanRuntimeCache = new Map();
 // Active preview index inside Tab 2 (maps to students of active exam that have scan canvases)
 let previewPageIdx = 0;
 
-// Manual calibration corner drag state on preview canvas
-let dragHandle = null; // 'tl' | 'tr' | 'bl' | 'br' | null
+// Flexible calibration 4-corner / edge / quad-pan drag state on preview canvas
+let dragHandle = null; // 'tl' | 'tr' | 'bl' | 'br' | 't' | 'b' | 'l' | 'r' | 'move' | null
+let dragStartPointer = null;
+let dragStartCorners = null;
+let selectedPresetId = '';
 
 // Student modal state
 let modalStudentId = null;
@@ -134,6 +152,7 @@ const els = {
   fieldNumQuestions: $('field-num-questions'),
   fieldKkm: $('field-kkm'),
   quickPills: document.querySelectorAll('.pill-btn[data-qcount]'),
+  keyFormatBtns: document.querySelectorAll('.pill-btn[data-key-rows]'),
   keyFilledBadge: $('key-filled-badge'),
   btnKeyRandom: $('btn-key-random'),
   btnKeyClear: $('btn-key-clear'),
@@ -152,14 +171,31 @@ const els = {
   labelSensitivity: $('label-sensitivity'),
   selectAppendMode: $('select-append-mode'),
   manualCalBox: $('manual-cal-box'),
+  btnAutoDetectGrid: $('btn-auto-detect-grid'),
   btnResetCal: $('btn-reset-cal'),
+  calPresetSelect: $('cal-preset-select'),
+  btnToggleSavePreset: $('btn-toggle-save-preset'),
+  btnDeleteCalPreset: $('btn-delete-cal-preset'),
+  calSavePresetRow: $('cal-save-preset-row'),
+  inputCalPresetName: $('input-cal-preset-name'),
+  btnConfirmSavePreset: $('btn-confirm-save-preset'),
+  btnCancelSavePreset: $('btn-cancel-save-preset'),
   calCols: $('cal-cols'),
+  calRowsPerCol: $('cal-rows-per-col'),
+  calOptionCount: $('cal-option-count'),
+  calNumberingOrder: $('cal-numbering-order'),
+  calNumCol: $('cal-num-col'),
+  calColGap: $('cal-col-gap'),
+  calBoxScaleX: $('cal-box-scale-x'),
+  calBoxScaleY: $('cal-box-scale-y'),
+  calAutoSnap: $('cal-auto-snap'),
+  calLetterFilter: $('cal-letter-filter'),
+  calLockRect: $('cal-lock-rect'),
   calTop: $('cal-top'),
   calBottom: $('cal-bottom'),
   calLeft: $('cal-left'),
   calRight: $('cal-right'),
-  calColGap: $('cal-col-gap'),
-  calBoxScale: $('cal-box-scale'),
+  btnSquareCorners: $('btn-square-corners'),
   scanProgress: $('scan-progress'),
   scanProgressText: $('scan-progress-text'),
   scanProgressPct: $('scan-progress-pct'),
@@ -323,7 +359,8 @@ function renderContextBar() {
   els.ctxMapel.textContent = exam.subject || 'Tanpa Mapel';
   els.ctxExamName.textContent = exam.title || 'Paket Ujian';
   els.ctxTeacher.textContent = `Guru: ${exam.teacher || '—'}`;
-  els.ctxQuestions.textContent = `Soal: ${exam.numQuestions} (A–E)`;
+  const optRange = exam.scanMode === 'manual' && exam.manualCalibration?.optionCount === 4 ? 'A–D' : 'A–E';
+  els.ctxQuestions.textContent = `Soal: ${exam.numQuestions} (${optRange})`;
   els.ctxCapacityFill.style.width = `${pct}%`;
   els.ctxCapacityFill.classList.toggle('full', count >= MAX_STUDENTS);
   els.ctxCapacityText.textContent = `${count} / ${MAX_STUDENTS}`;
@@ -428,15 +465,44 @@ function resizeKeyDraft(newCount) {
   renderAnswerKeyGrid();
 }
 
+function syncKeyFormatButtons() {
+  els.keyFormatBtns.forEach((btn) => {
+    const isActive = Number(btn.dataset.keyRows) === keyRowsPerCol;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-pressed', String(isActive));
+  });
+}
+
+function setKeyRowsPerCol(rows) {
+  keyRowsPerCol = Number(rows) === 5 ? 5 : 10;
+  try {
+    localStorage.setItem(KEY_FORMAT_STORAGE_KEY, String(keyRowsPerCol));
+  } catch {
+    // Ignore storage quota errors
+  }
+  syncKeyFormatButtons();
+  renderAnswerKeyGrid();
+}
+
 function renderAnswerKeyGrid() {
   const count = editorKeyDraft.length;
   const filled = editorKeyDraft.filter((v) => OPTIONS.includes(v)).length;
 
+  syncKeyFormatButtons();
   els.keyFilledBadge.textContent = `Terisi: ${filled} / ${count}`;
   els.keyFilledBadge.classList.toggle('complete', filled === count && count > 0);
 
-  els.answerKeyGrid.innerHTML = editorKeyDraft
-    .map((selected, idx) => {
+  const chunkSize = keyRowsPerCol === 5 ? 5 : 10;
+  const blocksHtml = [];
+
+  for (let start = 0; start < count; start += chunkSize) {
+    const end = Math.min(count, start + chunkSize);
+    let blockFilled = 0;
+    const rowsHtml = [];
+
+    for (let idx = start; idx < end; idx++) {
+      const selected = editorKeyDraft[idx] || '';
+      if (OPTIONS.includes(selected)) blockFilled++;
       const qNum = idx + 1;
       const buttons = OPTIONS.map(
         (opt) => `
@@ -450,14 +516,29 @@ function renderAnswerKeyGrid() {
           >${opt}</button>
         `
       ).join('');
-      return `
+
+      rowsHtml.push(`
         <div class="key-row ${selected ? '' : 'missing'}">
           <span class="key-num">${String(qNum).padStart(2, '0')}.</span>
           <div class="opt-boxes">${buttons}</div>
         </div>
-      `;
-    })
-    .join('');
+      `);
+    }
+
+    const rangeStart = String(start + 1).padStart(2, '0');
+    const rangeEnd = String(end).padStart(2, '0');
+    blocksHtml.push(`
+      <div class="key-col-block">
+        <div class="key-col-header">
+          <span class="key-col-range">No. ${rangeStart} – ${rangeEnd}</span>
+          <span class="key-col-count">${blockFilled}/${end - start}</span>
+        </div>
+        ${rowsHtml.join('')}
+      </div>
+    `);
+  }
+
+  els.answerKeyGrid.innerHTML = blocksHtml.join('');
 }
 
 function handleExamFormSubmit(e) {
@@ -593,9 +674,43 @@ function getScannedStudentsOfActiveExam() {
   return exam.students.filter((st) => scanRuntimeCache.has(st.id));
 }
 
+function renderCalibrationPresetsDropdown() {
+  if (!els.calPresetSelect) return;
+  const customList = Array.isArray(appState.customPresets) ? appState.customPresets : [];
+
+  const builtinOpts = BUILTIN_CALIBRATION_PRESETS.map(
+    (p) => `<option value="builtin:${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`
+  ).join('');
+
+  const customOpts = customList.length > 0
+    ? `<optgroup label="Preset Tersimpan Anda">
+        ${customList.map((p) => `<option value="custom:${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('')}
+      </optgroup>`
+    : '';
+
+  els.calPresetSelect.innerHTML = `
+    <option value="">— Pilih Preset Format LJK —</option>
+    <optgroup label="Preset Cepat Bawaan">
+      ${builtinOpts}
+    </optgroup>
+    ${customOpts}
+  `;
+
+  if (selectedPresetId) {
+    const exists = Array.from(els.calPresetSelect.options).some((o) => o.value === selectedPresetId);
+    els.calPresetSelect.value = exists ? selectedPresetId : '';
+    if (!exists) selectedPresetId = '';
+  }
+
+  els.btnDeleteCalPreset.hidden = !selectedPresetId.startsWith('custom:');
+}
+
 function syncScanSettingsUI() {
   const exam = getActiveExam();
   if (!exam) return;
+
+  exam.manualCalibration = normalizeManualCalibration(exam.manualCalibration, exam.numQuestions);
+  const cal = exam.manualCalibration;
 
   els.selectScanMode.value = exam.scanMode || 'auto';
   els.rangeSensitivity.value = exam.sensitivity ?? 0.09;
@@ -604,15 +719,28 @@ function syncScanSettingsUI() {
   const isManual = els.selectScanMode.value === 'manual';
   els.manualCalBox.hidden = !isManual;
   els.previewCanvas.classList.toggle('calibrating', isManual);
+  if (!isManual) {
+    els.previewCanvas.style.cursor = 'default';
+  }
 
-  const cal = exam.manualCalibration || getDefaultManualCalibration(exam.numQuestions);
+  renderCalibrationPresetsDropdown();
+
   els.calCols.value = cal.cols;
-  els.calTop.value = cal.topPct;
-  els.calBottom.value = cal.bottomPct;
-  els.calLeft.value = cal.leftPct;
-  els.calRight.value = cal.rightPct;
+  els.calRowsPerCol.value = cal.rowsPerCol;
+  els.calOptionCount.value = cal.optionCount;
+  els.calNumberingOrder.value = cal.numberingOrder;
+  els.calNumCol.value = cal.numColPct;
   els.calColGap.value = cal.colGapPct;
-  els.calBoxScale.value = cal.boxScalePct;
+  els.calBoxScaleX.value = cal.boxScaleXPct;
+  els.calBoxScaleY.value = cal.boxScaleYPct;
+  els.calAutoSnap.checked = Boolean(cal.autoSnapGrid);
+  els.calLetterFilter.checked = Boolean(cal.useLetterFilter);
+  els.calLockRect.checked = Boolean(cal.lockRect);
+
+  els.calTop.value = Number(cal.topPct.toFixed(1));
+  els.calBottom.value = Number(cal.bottomPct.toFixed(1));
+  els.calLeft.value = Number(cal.leftPct.toFixed(1));
+  els.calRight.value = Number(cal.rightPct.toFixed(1));
 }
 
 function updateSensitivityLabel(val) {
@@ -622,21 +750,212 @@ function updateSensitivityLabel(val) {
   els.labelSensitivity.textContent = `${desc} (${val.toFixed(3)})`;
 }
 
-function readManualCalFromInputs() {
-  const topPct = Math.max(5, Math.min(88, Number(els.calTop.value) || 28));
-  const bottomPct = Math.max(topPct + 8, Math.min(98, Number(els.calBottom.value) || 90));
-  const leftPct = Math.max(2, Math.min(82, Number(els.calLeft.value) || 16));
-  const rightPct = Math.max(leftPct + 12, Math.min(98, Number(els.calRight.value) || 90));
+/**
+ * Read calibration controls into a normalized manualCalibration object.
+ * When `applyBoundsInputs` is false, preserves existing 4 independent skewed corners!
+ * When `applyBoundsInputs` is true (user edited Top/Bottom/Left/Right inputs), shifts
+ * the corresponding edges while respecting tilt or rectangular lock.
+ */
+function readManualCalFromInputs(existingCal = null, applyBoundsInputs = false) {
+  const exam = getActiveExam();
+  const prev = normalizeManualCalibration(
+    existingCal || exam?.manualCalibration,
+    exam?.numQuestions || 20
+  );
 
-  return {
-    cols: Math.max(1, Math.min(3, Number(els.calCols.value) || 2)),
-    topPct,
-    bottomPct,
-    leftPct,
-    rightPct,
-    colGapPct: Math.max(0, Math.min(30, Number(els.calColGap.value) || 12)),
-    boxScalePct: Math.max(35, Math.min(95, Number(els.calBoxScale.value) || 70)),
+  let corners = {
+    tl: { ...prev.corners.tl },
+    tr: { ...prev.corners.tr },
+    bl: { ...prev.corners.bl },
+    br: { ...prev.corners.br },
   };
+
+  if (applyBoundsInputs) {
+    const newTop = Math.max(0.2, Math.min(92, Number(els.calTop.value) || prev.topPct));
+    const newBottom = Math.max(newTop + 5, Math.min(99.8, Number(els.calBottom.value) || prev.bottomPct));
+    const newLeft = Math.max(0.2, Math.min(92, Number(els.calLeft.value) || prev.leftPct));
+    const newRight = Math.max(newLeft + 5, Math.min(99.8, Number(els.calRight.value) || prev.rightPct));
+
+    if (els.calLockRect.checked) {
+      corners = {
+        tl: { x: newLeft, y: newTop },
+        tr: { x: newRight, y: newTop },
+        bl: { x: newLeft, y: newBottom },
+        br: { x: newRight, y: newBottom },
+      };
+    } else {
+      const dTop = newTop - prev.topPct;
+      const dBot = newBottom - prev.bottomPct;
+      const dLeft = newLeft - prev.leftPct;
+      const dRight = newRight - prev.rightPct;
+      corners = {
+        tl: { x: Math.max(0, Math.min(100, prev.corners.tl.x + dLeft)), y: Math.max(0, Math.min(100, prev.corners.tl.y + dTop)) },
+        tr: { x: Math.max(0, Math.min(100, prev.corners.tr.x + dRight)), y: Math.max(0, Math.min(100, prev.corners.tr.y + dTop)) },
+        bl: { x: Math.max(0, Math.min(100, prev.corners.bl.x + dLeft)), y: Math.max(0, Math.min(100, prev.corners.bl.y + dBot)) },
+        br: { x: Math.max(0, Math.min(100, prev.corners.br.x + dRight)), y: Math.max(0, Math.min(100, prev.corners.br.y + dBot)) },
+      };
+    }
+  }
+
+  const synced = cornersToBoundsPct(corners);
+  const scaleX = Math.max(35, Math.min(95, Number(els.calBoxScaleX.value) || 72));
+  const scaleY = Math.max(35, Math.min(95, Number(els.calBoxScaleY.value) || 72));
+
+  return normalizeManualCalibration(
+    {
+      cols: Math.max(1, Math.min(6, Number(els.calCols.value) || 2)),
+      rowsPerCol: Math.max(0, Math.min(50, Number(els.calRowsPerCol.value) || 0)),
+      optionCount: Number(els.calOptionCount.value) === 4 ? 4 : 5,
+      numberingOrder: els.calNumberingOrder.value === 'horizontal' ? 'horizontal' : 'vertical',
+      numColPct: Math.max(0, Math.min(48, Number(els.calNumCol.value) || 0)),
+      colGapPct: Math.max(0, Math.min(30, Number(els.calColGap.value) || 0)),
+      boxScalePct: Math.round((scaleX + scaleY) / 2),
+      boxScaleXPct: scaleX,
+      boxScaleYPct: scaleY,
+      lockRect: Boolean(els.calLockRect.checked),
+      autoSnapGrid: Boolean(els.calAutoSnap.checked),
+      useLetterFilter: Boolean(els.calLetterFilter.checked),
+      corners,
+      topPct: synced.topPct,
+      bottomPct: synced.bottomPct,
+      leftPct: synced.leftPct,
+      rightPct: synced.rightPct,
+    },
+    exam?.numQuestions || 20
+  );
+}
+
+/**
+ * 1-click Auto-Detect Tabular Grid on the currently previewed sheet.
+ */
+function handleAutoDetectGrid() {
+  const exam = getActiveExam();
+  if (!exam) return;
+
+  const scannedList = getScannedStudentsOfActiveExam();
+  if (scannedList.length === 0) {
+    showToast('Unggah file PDF atau foto scan lembar jawaban terlebih dahulu sebelum menjalankan Auto-Deteksi Grid.', 'warning');
+    return;
+  }
+
+  const student = scannedList[Math.max(0, Math.min(scannedList.length - 1, previewPageIdx))];
+  const cached = scanRuntimeCache.get(student.id);
+  if (!cached) return;
+
+  const currentCal = normalizeManualCalibration(exam.manualCalibration, exam.numQuestions);
+  const detected = autoDetectTabularGrid(cached.canvas, {
+    numQuestions: exam.numQuestions,
+    optionCount: currentCal.optionCount,
+  });
+
+  if (!detected.found || !detected.calibration) {
+    showToast(detected.message || 'Grid tabel tidak terdeteksi otomatis. Atur 4 sudut biru secara manual.', 'warning');
+    return;
+  }
+
+  exam.scanMode = 'manual';
+  exam.manualCalibration = detected.calibration;
+  selectedPresetId = '';
+  syncScanSettingsUI();
+  rescanLoadedPages(true);
+  showToast(detected.message, 'success');
+}
+
+function handleApplyPresetSelection(value) {
+  selectedPresetId = value || '';
+  els.btnDeleteCalPreset.hidden = !selectedPresetId.startsWith('custom:');
+  if (!selectedPresetId) return;
+
+  const exam = getActiveExam();
+  if (!exam) return;
+
+  let presetConfig = null;
+  let presetName = '';
+
+  if (selectedPresetId.startsWith('builtin:')) {
+    const id = selectedPresetId.slice('builtin:'.length);
+    const found = BUILTIN_CALIBRATION_PRESETS.find((p) => p.id === id);
+    if (found) {
+      presetConfig = found.config;
+      presetName = found.name;
+    }
+  } else if (selectedPresetId.startsWith('custom:')) {
+    const id = selectedPresetId.slice('custom:'.length);
+    const found = (appState.customPresets || []).find((p) => p.id === id);
+    if (found) {
+      presetConfig = found.config;
+      presetName = found.name;
+    }
+  }
+
+  if (!presetConfig) return;
+
+  exam.scanMode = 'manual';
+  exam.manualCalibration = normalizeManualCalibration(presetConfig, exam.numQuestions);
+  syncScanSettingsUI();
+  rescanLoadedPages(true);
+  showToast(`Preset "${presetName}" diterapkan.`, 'success');
+}
+
+function handleSaveCustomPreset() {
+  const exam = getActiveExam();
+  if (!exam) return;
+  const name = els.inputCalPresetName.value.trim();
+  if (!name) {
+    showToast('Masukkan nama preset terlebih dahulu.', 'warning');
+    els.inputCalPresetName.focus();
+    return;
+  }
+
+  if (!Array.isArray(appState.customPresets)) {
+    appState.customPresets = [];
+  }
+
+  const calCopy = JSON.parse(JSON.stringify(normalizeManualCalibration(exam.manualCalibration, exam.numQuestions)));
+  const existing = appState.customPresets.find((p) => p.name.toLowerCase() === name.toLowerCase());
+  let presetId;
+  if (existing) {
+    existing.name = name;
+    existing.config = calCopy;
+    existing.updatedAt = Date.now();
+    presetId = existing.id;
+  } else {
+    presetId = generateId('preset');
+    appState.customPresets.push({
+      id: presetId,
+      name,
+      config: calCopy,
+      createdAt: Date.now(),
+    });
+  }
+
+  selectedPresetId = `custom:${presetId}`;
+  els.calSavePresetRow.hidden = true;
+  els.inputCalPresetName.value = '';
+  persist();
+  renderCalibrationPresetsDropdown();
+  showToast(`Preset kalibrasi "${name}" berhasil disimpan.`, 'success');
+}
+
+async function handleDeleteCustomPreset() {
+  if (!selectedPresetId.startsWith('custom:')) return;
+  const id = selectedPresetId.slice('custom:'.length);
+  const target = (appState.customPresets || []).find((p) => p.id === id);
+  if (!target) return;
+
+  const ok = await openConfirm({
+    title: 'Hapus Preset Kalibrasi?',
+    message: `Hapus preset tersimpan "${target.name}"?`,
+    okLabel: 'Ya, Hapus',
+    danger: true,
+  });
+  if (!ok) return;
+
+  appState.customPresets = (appState.customPresets || []).filter((p) => p.id !== id);
+  selectedPresetId = '';
+  persist();
+  renderCalibrationPresetsDropdown();
+  showToast(`Preset "${target.name}" telah dihapus.`, 'info');
 }
 
 function setScanProgress(visible, text = '', pct = 0) {
@@ -655,8 +974,9 @@ function getNextAvailableAbsen(existingStudents) {
 }
 
 /**
- * Core PDF processing pipeline: rasterizes uploaded PDF files (up to 36 total students),
- * runs OMR X-in-box detection on each page, grades against active exam key, and updates UI.
+ * Core PDF & Image scan processing pipeline: rasterizes uploaded PDF/JPG/PNG files (up to 36 total students),
+ * runs OMR X-in-box detection on each page (auto-detecting tabular LJK grids if no fiducials exist),
+ * grades against active exam key, and updates UI.
  */
 async function processPdfFiles(fileList, presetNames = null) {
   const exam = getActiveExam();
@@ -666,11 +986,9 @@ async function processPdfFiles(fileList, presetNames = null) {
     return;
   }
 
-  const pdfFiles = Array.from(fileList || []).filter(
-    (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
-  );
-  if (pdfFiles.length === 0) {
-    showToast('Mohon pilih file berformat PDF (.pdf).', 'warning');
+  const scanFiles = Array.from(fileList || []).filter((f) => isSupportedScanFile(f));
+  if (scanFiles.length === 0) {
+    showToast('Mohon pilih file berformat PDF (.pdf) atau gambar scan (JPG, PNG, WebP).', 'warning');
     return;
   }
 
@@ -696,35 +1014,36 @@ async function processPdfFiles(fileList, presetNames = null) {
   // Persist latest scan settings on the active exam
   exam.scanMode = els.selectScanMode.value;
   exam.sensitivity = Number(els.rangeSensitivity.value);
-  exam.manualCalibration = readManualCalFromInputs();
+  exam.manualCalibration = readManualCalFromInputs(exam.manualCalibration, false);
 
   try {
-    setScanProgress(true, 'Memuat pembaca PDF...', 5);
+    setScanProgress(true, 'Memuat berkas hasil scan...', 5);
 
-    const { pages, skippedCount } = await renderPdfFilesToCanvases(pdfFiles, {
+    const { pages, skippedCount } = await renderPdfFilesToCanvases(scanFiles, {
       maxPages: remainingSlots,
       targetWidth: 1240,
       onProgress: ({ current, total, fileName, pageNum }) => {
         const pct = 10 + (current / Math.max(1, total)) * 45;
-        setScanProgress(true, `Merender ${fileName} (Hal. ${pageNum}) — ${current}/${total}`, pct);
+        setScanProgress(true, `Memuat ${fileName} (Hal. ${pageNum}) — ${current}/${total}`, pct);
       },
     });
 
     if (pages.length === 0) {
       setScanProgress(false);
-      showToast('PDF tidak memiliki halaman yang dapat dibaca.', 'warning');
+      showToast('Berkas tidak memiliki halaman yang dapat dibaca.', 'warning');
       return;
     }
 
     let fiducialMatches = 0;
     let totalDoubtful = 0;
+    let autoSwitchedToTabular = false;
+    const newlyAddedStudents = [];
 
     for (let i = 0; i < pages.length; i++) {
       const p = pages[i];
       const pct = 55 + ((i + 1) / pages.length) * 42;
       setScanProgress(true, `Mendeteksi tanda silang (✕) halaman ${i + 1} / ${pages.length}...`, pct);
 
-      // Yield briefly so browser paints smooth progress bar
       await new Promise((r) => setTimeout(r, 10));
 
       const scanResult = scanPageCanvas(p.canvas, {
@@ -753,10 +1072,42 @@ async function processPdfFiles(fileList, presetNames = null) {
       };
 
       exam.students.push(studentObj);
+      newlyAddedStudents.push(studentObj);
       scanRuntimeCache.set(studentObj.id, {
         canvas: p.canvas,
         scanResult,
       });
+    }
+
+    // Smart Auto-Detection fallback: if user uploaded a non-TeKo tabular sheet while in Auto mode,
+    // automatically detect the tabular grid and switch to Flexible Calibration seamlessly!
+    if (exam.scanMode === 'auto' && fiducialMatches === 0 && pages.length > 0) {
+      setScanProgress(true, 'Mendeteksi bentuk grid tabel lembar jawab secara otomatis...', 98);
+      const autoGrid = autoDetectTabularGrid(pages[0].canvas, {
+        numQuestions: exam.numQuestions,
+        optionCount: exam.manualCalibration?.optionCount || 5,
+      });
+      if (autoGrid.found && autoGrid.calibration) {
+        exam.scanMode = 'manual';
+        exam.manualCalibration = autoGrid.calibration;
+        autoSwitchedToTabular = true;
+        totalDoubtful = 0;
+
+        for (const st of newlyAddedStudents) {
+          const cached = scanRuntimeCache.get(st.id);
+          if (!cached) continue;
+          const res = scanPageCanvas(cached.canvas, {
+            numQuestions: exam.numQuestions,
+            mode: 'manual',
+            sensitivity: exam.sensitivity,
+            manualCalibration: exam.manualCalibration,
+          });
+          cached.scanResult = res;
+          st.answers = [...res.answers];
+          Object.assign(st, gradeAnswers(st.answers, exam.answerKey, exam.numQuestions));
+          totalDoubtful += res.doubtfulCount;
+        }
+      }
     }
 
     setScanProgress(true, 'Selesai mengoreksi!', 100);
@@ -771,9 +1122,15 @@ async function processPdfFiles(fileList, presetNames = null) {
     if (skippedCount > 0) {
       msg += ` (${skippedCount} halaman dilewati karena batas maksimal ${MAX_STUDENTS} siswa).`;
     }
-    if (exam.scanMode === 'auto' && fiducialMatches === 0) {
+    if (autoSwitchedToTabular) {
+      const cal = exam.manualCalibration;
       showToast(
-        `${msg} Penanda sudut template tidak terdeteksi — jika memakai LJK sendiri, pilih "Kalibrasi Manual".`,
+        `${msg} Format tabel ${cal.cols}×${cal.rowsPerCol} terdeteksi otomatis (Kalibrasi Fleksibel aktif).`,
+        'success'
+      );
+    } else if (exam.scanMode === 'auto' && fiducialMatches === 0) {
+      showToast(
+        `${msg} Penanda sudut template tidak terdeteksi — pilih "Kalibrasi Fleksibel" dan sesuaikan 4 sudut biru.`,
         'warning'
       );
     } else if (totalDoubtful > 0) {
@@ -784,20 +1141,24 @@ async function processPdfFiles(fileList, presetNames = null) {
   } catch (err) {
     setScanProgress(false);
     console.error(err);
-    showToast(err.message || 'Terjadi kesalahan saat memproses file PDF.', 'error');
+    showToast(err.message || 'Terjadi kesalahan saat memproses file hasil scan.', 'error');
   }
 }
 
 /**
  * Re-run OMR detection on all currently loaded scan canvases (e.g., after tuning sensitivity or manual calibration).
  */
-function rescanLoadedPages(silent = false) {
+function rescanLoadedPages(silent = false, readFromInputs = false) {
   const exam = getActiveExam();
   if (!exam) return;
 
   exam.scanMode = els.selectScanMode.value;
   exam.sensitivity = Number(els.rangeSensitivity.value);
-  exam.manualCalibration = readManualCalFromInputs();
+  if (readFromInputs) {
+    exam.manualCalibration = readManualCalFromInputs(exam.manualCalibration, false);
+  } else {
+    exam.manualCalibration = normalizeManualCalibration(exam.manualCalibration, exam.numQuestions);
+  }
 
   let rescanned = 0;
   for (const st of exam.students) {
@@ -812,7 +1173,6 @@ function rescanLoadedPages(silent = false) {
     });
     cached.scanResult = scanResult;
 
-    // Only overwrite answers if not manually locked/edited, OR always overwrite on explicit rescan button
     if (!silent || !st.editedManually) {
       st.answers = [...scanResult.answers];
       const g = gradeAnswers(st.answers, exam.answerKey, exam.numQuestions);
@@ -882,73 +1242,221 @@ function renderScanPreview() {
     manualCalibration: exam.manualCalibration,
     scaleX: scale,
     scaleY: scale,
+    interactiveHandles: exam.scanMode === 'manual',
+    activeHandle: dragHandle,
   });
 
   if (exam.scanMode === 'auto') {
     els.previewFiducialStatus.textContent = cached.scanResult.fiducialsFound
       ? '✓ Auto-Fiducial Aktif'
-      : '⚠ Fiducial tidak ditemukan (pakai posisi baku / pilih Kalibrasi Manual)';
+      : '⚠ Fiducial tidak ditemukan (pilih Kalibrasi Fleksibel)';
   } else {
-    els.previewFiducialStatus.textContent = 'Mode Kalibrasi Manual (seret sudut biru)';
+    const gm = cached.scanResult.gridMeta;
+    const shapeLabel = gm ? `${gm.cols}×${gm.rowsPerCol}` : `${exam.manualCalibration?.cols || 2} kol`;
+    els.previewFiducialStatus.textContent = cached.scanResult.gridSnapped
+      ? `✓ Grid Tabel Terkunci (${shapeLabel} • Auto-Snap)`
+      : `Kalibrasi Fleksibel (${shapeLabel} • seret 4 sudut/sisi biru)`;
   }
 }
 
 /**
- * Interactive corner handle dragging on the preview canvas for Manual Calibration mode.
+ * Helper: point-in-quadrilateral check (for panning the whole calibration frame by dragging inside).
+ */
+function isPointInsideQuad(px, py, quad) {
+  const poly = [quad.tl, quad.tr, quad.br, quad.bl];
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x, yi = poly[i].y;
+    const xj = poly[j].x, yj = poly[j].y;
+    const intersect = (yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-9) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Interactive 4-corner (perspective/skew), 4-edge midpoint, and inside-quad pan dragging
+ * on the preview canvas for Flexible Calibration mode.
  */
 function setupCalibrationCanvasDrag() {
-  const getCanvasPct = (evt) => {
+  const getPointerInfo = (evt) => {
     const rect = els.previewCanvas.getBoundingClientRect();
-    const xPct = ((evt.clientX - rect.left) / rect.width) * 100;
-    const yPct = ((evt.clientY - rect.top) / rect.height) * 100;
-    return { xPct, yPct };
+    const xPx = evt.clientX - rect.left;
+    const yPx = evt.clientY - rect.top;
+    const xPct = (xPx / Math.max(1, rect.width)) * 100;
+    const yPct = (yPx / Math.max(1, rect.height)) * 100;
+    return { xPx, yPx, xPct, yPct, width: rect.width, height: rect.height };
   };
+
+  const hitTestHandle = (cal, ptr) => {
+    const toPx = (c) => ({ x: (c.x / 100) * ptr.width, y: (c.y / 100) * ptr.height });
+    const qPx = {
+      tl: toPx(cal.corners.tl),
+      tr: toPx(cal.corners.tr),
+      bl: toPx(cal.corners.bl),
+      br: toPx(cal.corners.br),
+    };
+
+    // Priority 1: 4 Corner handles (15px display radius — crisp on any aspect ratio!)
+    const corners = [
+      { id: 'tl', pt: qPx.tl },
+      { id: 'tr', pt: qPx.tr },
+      { id: 'bl', pt: qPx.bl },
+      { id: 'br', pt: qPx.br },
+    ];
+    for (const h of corners) {
+      if (Math.hypot(h.pt.x - ptr.xPx, h.pt.y - ptr.yPx) <= 15) return h.id;
+    }
+
+    // Priority 2: 4 Edge midpoint handles (13px radius)
+    const edges = [
+      { id: 't', x: (qPx.tl.x + qPx.tr.x) / 2, y: (qPx.tl.y + qPx.tr.y) / 2 },
+      { id: 'b', x: (qPx.bl.x + qPx.br.x) / 2, y: (qPx.bl.y + qPx.br.y) / 2 },
+      { id: 'l', x: (qPx.tl.x + qPx.bl.x) / 2, y: (qPx.tl.y + qPx.bl.y) / 2 },
+      { id: 'r', x: (qPx.tr.x + qPx.br.x) / 2, y: (qPx.tr.y + qPx.br.y) / 2 },
+    ];
+    for (const e of edges) {
+      if (Math.hypot(e.x - ptr.xPx, e.y - ptr.yPx) <= 13) return e.id;
+    }
+
+    // Priority 3: Inside quad -> pan entire grid
+    if (isPointInsideQuad(ptr.xPx, ptr.yPx, qPx)) {
+      return 'move';
+    }
+    return null;
+  };
+
+  const cursorForHandle = (id, isDragging) => {
+    if (id === 'tl' || id === 'br') return 'nwse-resize';
+    if (id === 'tr' || id === 'bl') return 'nesw-resize';
+    if (id === 't' || id === 'b') return 'ns-resize';
+    if (id === 'l' || id === 'r') return 'ew-resize';
+    if (id === 'move') return isDragging ? 'grabbing' : 'grab';
+    return 'crosshair';
+  };
+
+  const clampPct = (v) => Math.max(0.2, Math.min(99.8, Number(v.toFixed(2))));
 
   els.previewCanvas.addEventListener('pointerdown', (evt) => {
     const exam = getActiveExam();
     if (!exam || exam.scanMode !== 'manual') return;
+    exam.manualCalibration = normalizeManualCalibration(exam.manualCalibration, exam.numQuestions);
     const cal = exam.manualCalibration;
-    const { xPct, yPct } = getCanvasPct(evt);
-
-    const handles = [
-      { id: 'tl', x: cal.leftPct, y: cal.topPct },
-      { id: 'tr', x: cal.rightPct, y: cal.topPct },
-      { id: 'bl', x: cal.leftPct, y: cal.bottomPct },
-      { id: 'br', x: cal.rightPct, y: cal.bottomPct },
-    ];
-
-    const hit = handles.find((h) => Math.hypot(h.x - xPct, h.y - yPct) < 4.5);
+    const ptr = getPointerInfo(evt);
+    const hit = hitTestHandle(cal, ptr);
     if (hit) {
-      dragHandle = hit.id;
+      dragHandle = hit;
+      dragStartPointer = { xPct: ptr.xPct, yPct: ptr.yPct };
+      dragStartCorners = {
+        tl: { ...cal.corners.tl },
+        tr: { ...cal.corners.tr },
+        bl: { ...cal.corners.bl },
+        br: { ...cal.corners.br },
+      };
+      els.previewCanvas.style.cursor = cursorForHandle(hit, true);
       els.previewCanvas.setPointerCapture(evt.pointerId);
+      renderScanPreview();
     }
   });
 
   els.previewCanvas.addEventListener('pointermove', (evt) => {
-    if (!dragHandle) return;
     const exam = getActiveExam();
-    if (!exam) return;
-    const cal = exam.manualCalibration;
-    const { xPct, yPct } = getCanvasPct(evt);
+    if (!exam || exam.scanMode !== 'manual') return;
+    const cal = normalizeManualCalibration(exam.manualCalibration, exam.numQuestions);
+    const ptr = getPointerInfo(evt);
 
-    const clampedX = Math.max(2, Math.min(98, Number(xPct.toFixed(1))));
-    const clampedY = Math.max(4, Math.min(98, Number(yPct.toFixed(1))));
+    if (!dragHandle) {
+      const hover = hitTestHandle(cal, ptr);
+      els.previewCanvas.style.cursor = cursorForHandle(hover, false);
+      return;
+    }
 
-    if (dragHandle === 'tl' || dragHandle === 'bl') {
-      cal.leftPct = Math.min(cal.rightPct - 12, clampedX);
+    const start = dragStartCorners;
+    const dx = ptr.xPct - dragStartPointer.xPct;
+    const dy = ptr.yPct - dragStartPointer.yPct;
+    const keepRect = Boolean(cal.lockRect || evt.shiftKey);
+    const next = {
+      tl: { ...start.tl },
+      tr: { ...start.tr },
+      bl: { ...start.bl },
+      br: { ...start.br },
+    };
+
+    if (dragHandle === 'move') {
+      const xs = [start.tl.x, start.tr.x, start.bl.x, start.br.x];
+      const ys = [start.tl.y, start.tr.y, start.bl.y, start.br.y];
+      const minDx = 0.2 - Math.min(...xs);
+      const maxDx = 99.8 - Math.max(...xs);
+      const minDy = 0.2 - Math.min(...ys);
+      const maxDy = 99.8 - Math.max(...ys);
+      const cdx = Math.max(minDx, Math.min(maxDx, dx));
+      const cdy = Math.max(minDy, Math.min(maxDy, dy));
+      for (const k of ['tl', 'tr', 'bl', 'br']) {
+        next[k].x = clampPct(start[k].x + cdx);
+        next[k].y = clampPct(start[k].y + cdy);
+      }
+    } else if (dragHandle === 't') {
+      const maxTop = Math.min(start.bl.y, start.br.y) - 6;
+      const clampedDy = Math.max(0.2 - Math.min(start.tl.y, start.tr.y), Math.min(maxTop - Math.max(start.tl.y, start.tr.y), dy));
+      next.tl.y = clampPct(start.tl.y + clampedDy);
+      next.tr.y = clampPct(start.tr.y + clampedDy);
+    } else if (dragHandle === 'b') {
+      const minBot = Math.max(start.tl.y, start.tr.y) + 6;
+      const clampedDy = Math.max(minBot - Math.min(start.bl.y, start.br.y), Math.min(99.8 - Math.max(start.bl.y, start.br.y), dy));
+      next.bl.y = clampPct(start.bl.y + clampedDy);
+      next.br.y = clampPct(start.br.y + clampedDy);
+    } else if (dragHandle === 'l') {
+      const maxLeft = Math.min(start.tr.x, start.br.x) - 6;
+      const clampedDx = Math.max(0.2 - Math.min(start.tl.x, start.bl.x), Math.min(maxLeft - Math.max(start.tl.x, start.bl.x), dx));
+      next.tl.x = clampPct(start.tl.x + clampedDx);
+      next.bl.x = clampPct(start.bl.x + clampedDx);
+    } else if (dragHandle === 'r') {
+      const minRight = Math.max(start.tl.x, start.bl.x) + 6;
+      const clampedDx = Math.max(minRight - Math.min(start.tr.x, start.br.x), Math.min(99.8 - Math.max(start.tr.x, start.br.x), dx));
+      next.tr.x = clampPct(start.tr.x + clampedDx);
+      next.br.x = clampPct(start.br.x + clampedDx);
+    } else if (['tl', 'tr', 'bl', 'br'].includes(dragHandle)) {
+      const cx = clampPct(ptr.xPct);
+      const cy = clampPct(ptr.yPct);
+
+      if (keepRect) {
+        const curL = dragHandle === 'tl' || dragHandle === 'bl' ? Math.min(start.tr.x - 6, cx) : start.tl.x;
+        const curR = dragHandle === 'tr' || dragHandle === 'br' ? Math.max(start.tl.x + 6, cx) : start.tr.x;
+        const curT = dragHandle === 'tl' || dragHandle === 'tr' ? Math.min(start.bl.y - 6, cy) : start.tl.y;
+        const curB = dragHandle === 'bl' || dragHandle === 'br' ? Math.max(start.tl.y + 6, cy) : start.bl.y;
+        next.tl = { x: clampPct(curL), y: clampPct(curT) };
+        next.tr = { x: clampPct(curR), y: clampPct(curT) };
+        next.bl = { x: clampPct(curL), y: clampPct(curB) };
+        next.br = { x: clampPct(curR), y: clampPct(curB) };
+      } else {
+        // Free independent corner movement (perspective / skew correction!)
+        if (dragHandle === 'tl') {
+          next.tl.x = clampPct(Math.min(start.tr.x - 6, cx));
+          next.tl.y = clampPct(Math.min(start.bl.y - 6, cy));
+        } else if (dragHandle === 'tr') {
+          next.tr.x = clampPct(Math.max(start.tl.x + 6, cx));
+          next.tr.y = clampPct(Math.min(start.br.y - 6, cy));
+        } else if (dragHandle === 'bl') {
+          next.bl.x = clampPct(Math.min(start.br.x - 6, cx));
+          next.bl.y = clampPct(Math.max(start.tl.y + 6, cy));
+        } else if (dragHandle === 'br') {
+          next.br.x = clampPct(Math.max(start.bl.x + 6, cx));
+          next.br.y = clampPct(Math.max(start.tr.y + 6, cy));
+        }
+      }
     }
-    if (dragHandle === 'tr' || dragHandle === 'br') {
-      cal.rightPct = Math.max(cal.leftPct + 12, clampedX);
-    }
-    if (dragHandle === 'tl' || dragHandle === 'tr') {
-      cal.topPct = Math.min(cal.bottomPct - 8, clampedY);
-    }
-    if (dragHandle === 'bl' || dragHandle === 'br') {
-      cal.bottomPct = Math.max(cal.topPct + 8, clampedY);
-    }
+
+    const synced = cornersToBoundsPct(next);
+    cal.corners = next;
+    cal.topPct = synced.topPct;
+    cal.bottomPct = synced.bottomPct;
+    cal.leftPct = synced.leftPct;
+    cal.rightPct = synced.rightPct;
+    exam.manualCalibration = cal;
 
     syncScanSettingsUI();
-    // Live-update current preview page immediately while dragging
+
+    // Live-update active preview page immediately while dragging (skip outer drift so frame tracks cursor smoothly)
     const scannedList = getScannedStudentsOfActiveExam();
     const activeStudent = scannedList[previewPageIdx];
     if (activeStudent) {
@@ -959,6 +1467,7 @@ function setupCalibrationCanvasDrag() {
           mode: 'manual',
           sensitivity: exam.sensitivity,
           manualCalibration: cal,
+          skipOuterDrift: true,
         });
         activeStudent.answers = [...cached.scanResult.answers];
         Object.assign(activeStudent, gradeAnswers(activeStudent.answers, exam.answerKey, exam.numQuestions));
@@ -970,7 +1479,10 @@ function setupCalibrationCanvasDrag() {
   const endDrag = () => {
     if (!dragHandle) return;
     dragHandle = null;
-    rescanLoadedPages(true);
+    dragStartPointer = null;
+    dragStartCorners = null;
+    els.previewCanvas.style.cursor = 'crosshair';
+    rescanLoadedPages(true, false);
   };
   els.previewCanvas.addEventListener('pointerup', endDrag);
   els.previewCanvas.addEventListener('pointercancel', endDrag);
@@ -1258,6 +1770,7 @@ function renderModalCanvas() {
     manualCalibration: exam.manualCalibration,
     scaleX: scale,
     scaleY: scale,
+    interactiveHandles: false,
   });
 }
 
@@ -1376,12 +1889,14 @@ function bindEvents() {
           const copy = {
             ...ex,
             numQuestions: Math.max(1, Math.min(50, Number(ex.numQuestions) || 20)),
+            manualCalibration: normalizeManualCalibration(ex.manualCalibration, ex.numQuestions),
             students: Array.isArray(ex.students) ? ex.students.slice(0, MAX_STUDENTS) : [],
           };
           regradeExamStudents(copy);
           return copy;
         }),
         activeExamId: data.activeExamId || data.exams[0].id,
+        customPresets: Array.isArray(data.customPresets) ? data.customPresets : appState.customPresets || [],
       };
       scanRuntimeCache.clear();
       persist();
@@ -1421,6 +1936,7 @@ function bindEvents() {
       if (exam) {
         appState.activeExamId = exam.id;
         previewPageIdx = 0;
+        selectedPresetId = '';
         persist();
         loadExamIntoForm(exam, true);
         renderAll();
@@ -1449,6 +1965,11 @@ function bindEvents() {
 
   els.quickPills.forEach((btn) => {
     btn.addEventListener('click', () => resizeKeyDraft(btn.dataset.qcount));
+  });
+
+  // Answer key vertical column format toggle (5 or 10 rows downward)
+  els.keyFormatBtns.forEach((btn) => {
+    btn.addEventListener('click', () => setKeyRowsPerCol(btn.dataset.keyRows));
   });
 
   // Interactive Answer Key grid clicks
@@ -1596,34 +2117,113 @@ function bindEvents() {
     }
   });
 
-  // Manual calibration inputs
-  const calInputs = [
+  // Flexible calibration controls (structure & smart toggles preserve 4 skewed corners!)
+  const calStructureInputs = [
     els.calCols,
-    els.calTop,
-    els.calBottom,
-    els.calLeft,
-    els.calRight,
+    els.calRowsPerCol,
+    els.calOptionCount,
+    els.calNumberingOrder,
+    els.calNumCol,
     els.calColGap,
-    els.calBoxScale,
+    els.calBoxScaleX,
+    els.calBoxScaleY,
+    els.calAutoSnap,
+    els.calLetterFilter,
+    els.calLockRect,
   ];
-  calInputs.forEach((inp) => {
+  calStructureInputs.forEach((inp) => {
     inp.addEventListener('change', () => {
       const exam = getActiveExam();
       if (!exam) return;
-      exam.manualCalibration = readManualCalFromInputs();
-      rescanLoadedPages(true);
+      exam.manualCalibration = readManualCalFromInputs(exam.manualCalibration, false);
+      if (els.calLockRect.checked) {
+        const c = exam.manualCalibration;
+        c.corners = {
+          tl: { x: c.leftPct, y: c.topPct },
+          tr: { x: c.rightPct, y: c.topPct },
+          bl: { x: c.leftPct, y: c.bottomPct },
+          br: { x: c.rightPct, y: c.bottomPct },
+        };
+      }
+      syncScanSettingsUI();
+      rescanLoadedPages(true, false);
     });
   });
+
+  // Numeric edge-bounds inputs shift the 4 corners smoothly
+  const calBoundInputs = [els.calTop, els.calBottom, els.calLeft, els.calRight];
+  calBoundInputs.forEach((inp) => {
+    inp.addEventListener('change', () => {
+      const exam = getActiveExam();
+      if (!exam) return;
+      exam.manualCalibration = readManualCalFromInputs(exam.manualCalibration, true);
+      syncScanSettingsUI();
+      rescanLoadedPages(true, false);
+    });
+  });
+
+  els.btnSquareCorners.addEventListener('click', () => {
+    const exam = getActiveExam();
+    if (!exam) return;
+    const c = normalizeManualCalibration(exam.manualCalibration, exam.numQuestions);
+    c.corners = {
+      tl: { x: c.leftPct, y: c.topPct },
+      tr: { x: c.rightPct, y: c.topPct },
+      bl: { x: c.leftPct, y: c.bottomPct },
+      br: { x: c.rightPct, y: c.bottomPct },
+    };
+    exam.manualCalibration = c;
+    syncScanSettingsUI();
+    rescanLoadedPages(true, false);
+    showToast('Keempat sudut bingkai diluruskan menjadi persegi.', 'info');
+  });
+
+  els.btnAutoDetectGrid.addEventListener('click', handleAutoDetectGrid);
+
+  els.calPresetSelect.addEventListener('change', () => {
+    handleApplyPresetSelection(els.calPresetSelect.value);
+  });
+
+  els.btnToggleSavePreset.addEventListener('click', () => {
+    const show = els.calSavePresetRow.hidden;
+    els.calSavePresetRow.hidden = !show;
+    if (show) {
+      const exam = getActiveExam();
+      const cal = normalizeManualCalibration(exam?.manualCalibration, exam?.numQuestions || 20);
+      const rLabel = cal.rowsPerCol > 0 ? cal.rowsPerCol : Math.ceil((exam?.numQuestions || 20) / cal.cols);
+      els.inputCalPresetName.value = `LJK ${cal.cols}×${rLabel} Custom`;
+      els.inputCalPresetName.focus();
+      els.inputCalPresetName.select();
+    }
+  });
+
+  els.btnConfirmSavePreset.addEventListener('click', handleSaveCustomPreset);
+  els.btnCancelSavePreset.addEventListener('click', () => {
+    els.calSavePresetRow.hidden = true;
+    els.inputCalPresetName.value = '';
+  });
+  els.inputCalPresetName.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleSaveCustomPreset();
+    } else if (e.key === 'Escape') {
+      els.calSavePresetRow.hidden = true;
+    }
+  });
+
+  els.btnDeleteCalPreset.addEventListener('click', handleDeleteCustomPreset);
 
   els.btnResetCal.addEventListener('click', () => {
     const exam = getActiveExam();
     if (!exam) return;
     exam.manualCalibration = getDefaultManualCalibration(exam.numQuestions);
+    selectedPresetId = '';
     syncScanSettingsUI();
-    rescanLoadedPages(true);
+    rescanLoadedPages(true, false);
+    showToast('Posisi kalibrasi dikembalikan ke default.', 'info');
   });
 
-  els.btnRescanAll.addEventListener('click', () => rescanLoadedPages(false));
+  els.btnRescanAll.addEventListener('click', () => rescanLoadedPages(false, true));
   els.btnGotoResults.addEventListener('click', () => switchTab('results'));
 
   els.btnPrevPage.addEventListener('click', () => {

@@ -240,6 +240,11 @@
                     <p class="muted-sm">Klik kotak huruf A–E untuk menandai kunci dengan silang (✕), atau tempel cepat di kotak bawah.</p>
                   </div>
                   <div class="key-stats">
+                    <div class="key-format-toggle" role="group" aria-label="Format urutan nomor kunci jawaban ke bawah">
+                      <span class="key-format-label">Format:</span>
+                      <button type="button" class="pill-btn" data-key-rows="5" id="btn-key-format-5" aria-pressed="false" title="Urut 5 nomor ke bawah per kolom (01–05, 06–10, ...)">5 ke bawah</button>
+                      <button type="button" class="pill-btn active" data-key-rows="10" id="btn-key-format-10" aria-pressed="true" title="Urut 10 nomor ke bawah per kolom (01–10, 11–20, ...)">10 ke bawah</button>
+                    </div>
                     <span id="key-filled-badge" class="badge-info">Terisi: 0 / 20</span>
                     <button type="button" class="btn btn-ghost btn-xs" id="btn-key-random" title="Isi contoh acak untuk uji coba">Acak Contoh</button>
                     <button type="button" class="btn btn-ghost btn-xs text-danger" id="btn-key-clear">Kosongkan</button>
@@ -289,24 +294,24 @@
           <div class="card scan-controls-card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">Unggah Hasil Scan PDF LJK</h2>
-                <p class="card-desc">Dukung 1 file PDF banyak halaman atau beberapa PDF terpisah. Batas maksimal <strong>36 siswa</strong> per paket ujian.</p>
+                <h2 class="card-title">Unggah Hasil Scan PDF / Foto LJK</h2>
+                <p class="card-desc">Dukung 1 file PDF banyak halaman, beberapa PDF, atau foto/gambar scan (JPG/PNG). Maksimal <strong>36 siswa</strong> per paket ujian.</p>
               </div>
             </div>
 
             <!-- Upload Dropzone -->
-            <div class="dropzone" id="pdf-dropzone" tabindex="0" role="button" aria-label="Unggah file PDF hasil scan">
-              <input type="file" id="input-pdf-files" accept=".pdf,application/pdf" multiple hidden />
+            <div class="dropzone" id="pdf-dropzone" tabindex="0" role="button" aria-label="Unggah file PDF atau gambar hasil scan">
+              <input type="file" id="input-pdf-files" accept=".pdf,application/pdf,image/png,image/jpeg,image/webp" multiple hidden />
               <div class="dropzone-icon">
                 <svg viewBox="0 0 40 40" fill="none">
                   <rect x="6" y="4" width="28" height="32" rx="4" stroke="currentColor" stroke-width="2"/>
                   <path d="M14 21l6-6 6 6M20 15v13" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                 </svg>
               </div>
-              <p class="dropzone-title">Klik atau seret file PDF scan jawaban ke sini</p>
-              <p class="dropzone-sub">Format PDF hasil scan LJK bertanda silang (✕) dalam kotak • Maksimal 36 halaman/siswa</p>
+              <p class="dropzone-title">Klik atau seret file PDF / gambar scan jawaban ke sini</p>
+              <p class="dropzone-sub">Mendukung PDF scan maupun gambar JPG/PNG lembar jawab bertanda silang (✕) • Maks. 36 siswa</p>
               <div class="dropzone-actions">
-                <span class="btn btn-primary btn-sm">Pilih File PDF</span>
+                <span class="btn btn-primary btn-sm">Pilih File PDF / Gambar</span>
                 <button type="button" class="btn btn-outline btn-sm" id="btn-generate-demo-pdf" title="Buat dan uji langsung file PDF scan simulasi dengan tanda silang X dalam kotak">
                   Coba PDF Scan Simulasi (5 Siswa)
                 </button>
@@ -320,7 +325,7 @@
                   <label for="select-scan-mode">Mode Pembacaan Kotak Silang (✕)</label>
                   <select id="select-scan-mode">
                     <option value="auto">Otomatis — Template LJK TeKo (Auto-Fiducial)</option>
-                    <option value="manual">Kalibrasi Manual — Untuk Format LJK Sendiri</option>
+                    <option value="manual">Kalibrasi Fleksibel — Tabel / Format LJK Custom (1–6 Kolom)</option>
                   </select>
                 </div>
 
@@ -345,51 +350,138 @@
                 </div>
               </div>
 
-              <!-- Manual Calibration Controls (shown when manual mode selected) -->
+              <!-- Flexible Custom Calibration Controls (shown when manual mode selected) -->
               <div class="manual-cal-box" id="manual-cal-box" hidden>
                 <div class="manual-cal-head">
                   <div>
-                    <h4>Kalibrasi Grid Kotak LJK Custom</h4>
-                    <p class="muted-sm">Atur posisi area kotak jawaban A–E langsung pada pratinjau halaman 1 di sebelah kanan, lalu klik "Koreksi Ulang Semua Halaman".</p>
+                    <h4>Kalibrasi Fleksibel Lembar Jawab</h4>
+                    <p class="muted-sm">Cocok untuk format tabel 1–6 kolom (seperti 5×10 = 50 soal), miring/foto kamera, maupun kotak polos.</p>
                   </div>
-                  <button type="button" class="btn btn-secondary btn-xs" id="btn-reset-cal">Reset Posisi</button>
+                  <div class="cal-head-actions">
+                    <button type="button" class="btn btn-primary btn-xs" id="btn-auto-detect-grid" title="Deteksi posisi 4 sudut, jumlah kolom, baris, dan kolom nomor secara otomatis dari lembar aktif">
+                      <svg class="icon" viewBox="0 0 20 20" fill="none"><path d="M3.5 6.5V4.5a1 1 0 011-1h2M13.5 3.5h2a1 1 0 011 1v2M16.5 13.5v2a1 1 0 01-1 1h-2M6.5 16.5h-2a1 1 0 01-1-1v-2M7 10h6M10 7v6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                      Auto-Deteksi Grid
+                    </button>
+                    <button type="button" class="btn btn-outline btn-xs" id="btn-reset-cal">Reset</button>
+                  </div>
                 </div>
+
+                <!-- Quick Presets & Saved Custom Presets -->
+                <div class="cal-preset-bar">
+                  <div class="cal-preset-select-wrap">
+                    <label for="cal-preset-select" class="sr-only">Preset Format LJK</label>
+                    <select id="cal-preset-select" title="Pilih preset format lembar jawab">
+                      <!-- Populated dynamically -->
+                    </select>
+                  </div>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-toggle-save-preset" title="Simpan kalibrasi ini sebagai preset sekolah agar bisa dipakai ulang">
+                    Simpan Preset
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-xs text-danger" id="btn-delete-cal-preset" hidden title="Hapus preset tersimpan ini">
+                    Hapus
+                  </button>
+                </div>
+
+                <!-- Inline Save Preset Input Row -->
+                <div class="cal-save-preset-row" id="cal-save-preset-row" hidden>
+                  <input type="text" id="input-cal-preset-name" placeholder="Nama preset, misal: LJK 5×10 SMAN 1" maxlength="48" />
+                  <button type="button" class="btn btn-primary btn-xs" id="btn-confirm-save-preset">Simpan</button>
+                  <button type="button" class="btn btn-ghost btn-xs" id="btn-cancel-save-preset">Batal</button>
+                </div>
+
+                <!-- Core Flexible Grid Parameters -->
                 <div class="cal-controls-grid">
                   <div class="form-group">
-                    <label for="cal-cols">Jumlah Kolom Soal</label>
+                    <label for="cal-cols">Jumlah Kolom Blok</label>
                     <select id="cal-cols">
                       <option value="1">1 Kolom</option>
-                      <option value="2" selected>2 Kolom</option>
+                      <option value="2">2 Kolom</option>
                       <option value="3">3 Kolom</option>
+                      <option value="4">4 Kolom</option>
+                      <option value="5">5 Kolom (5×10)</option>
+                      <option value="6">6 Kolom</option>
                     </select>
                   </div>
                   <div class="form-group">
-                    <label for="cal-top">Batas Atas (%)</label>
-                    <input type="number" id="cal-top" min="5" max="90" step="0.5" value="28" />
+                    <label for="cal-rows-per-col">Baris per Kolom <span class="label-hint">(0 = Otomatis)</span></label>
+                    <input type="number" id="cal-rows-per-col" min="0" max="50" step="1" value="0" title="Isi 10 untuk lembar 5×10 (1–50) meski soal ujian hanya 40" />
                   </div>
                   <div class="form-group">
-                    <label for="cal-bottom">Batas Bawah (%)</label>
-                    <input type="number" id="cal-bottom" min="15" max="98" step="0.5" value="88" />
+                    <label for="cal-option-count">Jumlah Pilihan</label>
+                    <select id="cal-option-count">
+                      <option value="5" selected>5 Pilihan (A – E)</option>
+                      <option value="4">4 Pilihan (A – D)</option>
+                    </select>
                   </div>
                   <div class="form-group">
-                    <label for="cal-left">Batas Kiri (%)</label>
-                    <input type="number" id="cal-left" min="2" max="80" step="0.5" value="12" />
+                    <label for="cal-numbering-order">Urutan Nomor Soal</label>
+                    <select id="cal-numbering-order">
+                      <option value="vertical" selected>Vertikal (1–10, 11–20...)</option>
+                      <option value="horizontal">Horizontal (1, 2, 3, 4...)</option>
+                    </select>
                   </div>
                   <div class="form-group">
-                    <label for="cal-right">Batas Kanan (%)</label>
-                    <input type="number" id="cal-right" min="20" max="98" step="0.5" value="92" />
+                    <label for="cal-num-col">Lebar Kolom Nomor (%)</label>
+                    <input type="number" id="cal-num-col" min="0" max="48" step="1" value="22" title="0% jika bingkai mulai dari huruf A, ~22% jika bingkai mencakup kolom angka nomor soal" />
                   </div>
                   <div class="form-group">
                     <label for="cal-col-gap">Jarak Antar Kolom (%)</label>
-                    <input type="number" id="cal-col-gap" min="0" max="30" step="0.5" value="10" />
+                    <input type="number" id="cal-col-gap" min="0" max="30" step="0.2" value="1.2" />
                   </div>
                   <div class="form-group">
-                    <label for="cal-box-scale">Ukuran Kotak (%)</label>
-                    <input type="number" id="cal-box-scale" min="35" max="95" step="5" value="72" />
+                    <label for="cal-box-scale-x">Area Deteksi Lebar (%)</label>
+                    <input type="number" id="cal-box-scale-x" min="35" max="95" step="5" value="72" />
+                  </div>
+                  <div class="form-group">
+                    <label for="cal-box-scale-y">Area Deteksi Tinggi (%)</label>
+                    <input type="number" id="cal-box-scale-y" min="35" max="95" step="5" value="72" />
                   </div>
                 </div>
+
+                <!-- Smart Calibration Toggles -->
+                <div class="cal-toggles-list">
+                  <label class="cal-checkbox">
+                    <input type="checkbox" id="cal-auto-snap" checked />
+                    <span><strong>Auto-Snap Garis Tabel</strong> — kunci kolom/baris ke garis cetak &amp; koreksi geser per halaman</span>
+                  </label>
+                  <label class="cal-checkbox">
+                    <input type="checkbox" id="cal-letter-filter" checked />
+                    <span><strong>Filter Huruf Cetak Gelap (A–E)</strong> — abaikan cetakan huruf tebal agar hanya tanda silang yang terbaca</span>
+                  </label>
+                  <label class="cal-checkbox">
+                    <input type="checkbox" id="cal-lock-rect" />
+                    <span><strong>Kunci Bentuk Persegi</strong> — nonaktifkan seret 4 sudut miring/perspektif bebas</span>
+                  </label>
+                </div>
+
+                <!-- Fine-tune Bounds (Collapsible) -->
+                <details class="cal-bounds-details">
+                  <summary>Atur Posisi Batas Secara Numerik (%)</summary>
+                  <div class="cal-controls-grid cal-bounds-grid">
+                    <div class="form-group">
+                      <label for="cal-top">Batas Atas (%)</label>
+                      <input type="number" id="cal-top" min="0" max="92" step="0.5" value="12" />
+                    </div>
+                    <div class="form-group">
+                      <label for="cal-bottom">Batas Bawah (%)</label>
+                      <input type="number" id="cal-bottom" min="8" max="100" step="0.5" value="90" />
+                    </div>
+                    <div class="form-group">
+                      <label for="cal-left">Batas Kiri (%)</label>
+                      <input type="number" id="cal-left" min="0" max="92" step="0.5" value="3" />
+                    </div>
+                    <div class="form-group">
+                      <label for="cal-right">Batas Kanan (%)</label>
+                      <input type="number" id="cal-right" min="8" max="100" step="0.5" value="97" />
+                    </div>
+                  </div>
+                  <div class="cal-bounds-actions">
+                    <button type="button" class="btn btn-outline btn-xs" id="btn-square-corners">Luruskan 4 Sudut Persegi</button>
+                  </div>
+                </details>
+
                 <div class="cal-tip">
-                  <strong>Tips:</strong> Anda juga bisa <strong>menyeret sudut kotak biru</strong> pada gambar LJK di kanan untuk mencocokkan posisi kotak A–E secara visual.
+                  <strong>Tips Kalibrasi Visual:</strong> Seret <strong>4 kotak sudut biru</strong> secara bebas untuk mengikuti kertas miring, seret <strong>titik biru muda</strong> di sisi untuk geser tepi, atau seret <strong>bagian tengah</strong> untuk memindahkan seluruh grid.
                 </div>
               </div>
             </div>

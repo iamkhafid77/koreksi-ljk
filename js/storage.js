@@ -2,7 +2,12 @@
  * Persistent LocalStorage State & Grading Math for TeKo — Teman Koreksi
  */
 
-import { MAX_STUDENTS, OPTIONS, getDefaultManualCalibration } from './template-spec.js';
+import {
+  MAX_STUDENTS,
+  OPTIONS,
+  getDefaultManualCalibration,
+  normalizeManualCalibration,
+} from './template-spec.js';
 
 const STORAGE_KEY = 'teko_teman_koreksi_v1';
 const LEGACY_STORAGE_KEY = 'koreksiljk_state_v1';
@@ -200,14 +205,18 @@ export function loadState(user = null) {
             const v = exam.answerKey?.[i];
             return OPTIONS.includes(v) ? v : '';
           });
-          exam.manualCalibration = exam.manualCalibration || getDefaultManualCalibration(exam.numQuestions);
+          exam.manualCalibration = normalizeManualCalibration(exam.manualCalibration, exam.numQuestions);
           exam.students = Array.isArray(exam.students) ? exam.students.slice(0, MAX_STUDENTS) : [];
           regradeExamStudents(exam);
         }
         const activeExists = parsed.exams.some((e) => e.id === parsed.activeExamId);
+        const customPresets = Array.isArray(parsed.customPresets)
+          ? parsed.customPresets.filter((p) => p && p.id && p.name && p.config)
+          : [];
         const loaded = {
           exams: parsed.exams,
           activeExamId: activeExists ? parsed.activeExamId : parsed.exams[0].id,
+          customPresets,
         };
         if (migratedFromLegacy) {
           localStorage.setItem(userKey, JSON.stringify(loaded));
@@ -225,6 +234,7 @@ export function loadState(user = null) {
   return {
     exams: [starter],
     activeExamId: starter.id,
+    customPresets: [],
   };
 }
 
@@ -237,6 +247,7 @@ export function saveState(state, user = null) {
   try {
     const cleanState = {
       activeExamId: state.activeExamId,
+      customPresets: Array.isArray(state.customPresets) ? state.customPresets : [],
       exams: state.exams.map((exam) => ({
         ...exam,
         students: (exam.students || []).slice(0, MAX_STUDENTS).map((st) => ({
@@ -266,9 +277,10 @@ export function saveState(state, user = null) {
 export function exportStateAsJsonBlob(state) {
   const payload = {
     app: 'TeKo - Teman Koreksi',
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     activeExamId: state.activeExamId,
+    customPresets: Array.isArray(state.customPresets) ? state.customPresets : [],
     exams: state.exams.map((exam) => ({
       ...exam,
       students: (exam.students || []).map((st) => ({
